@@ -434,12 +434,24 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
 
         if native_search:
             configured_tools = extra_body.pop("tools", payloads.get("tools")) or []
-            configured_tools = scoped_search.request_tools(configured_tools)
-            payloads["tools"] = configured_tools
             choice = payloads.get("tool_choice", "auto")
             configured_choice = extra_body.pop("tool_choice", "auto")
             if choice == "auto":
                 choice = configured_choice
+            automatic = choice == "auto"
+            configured_tools = scoped_search.request_tools(
+                configured_tools, automatic=automatic
+            )
+            if automatic and (
+                guidance := scoped_search.routing_instructions(configured_tools)
+            ):
+                instructions = extra_body.pop(
+                    "instructions", payloads.get("instructions")
+                )
+                payloads["instructions"] = "\n\n".join(
+                    filter(None, [instructions, guidance])
+                )
+            payloads["tools"] = configured_tools
             payloads["tool_choice"] = choice if configured_tools else "none"
 
         choice = extra_body.get("tool_choice", payloads.get("tool_choice"))

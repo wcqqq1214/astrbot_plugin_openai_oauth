@@ -26,38 +26,11 @@ from .credential_store import CredentialError
 
 TOOL_NAME = "codex_search"
 _RESULT_LIMIT = 6
-
-
-# Inspect only this request's user text. The model supplies the actual query and filters.
-_IMAGE_LOOKUP = re.compile(
-    r"(?:搜[索尋寻]?|找|查找|看看|给我看|給我看)[^。！？!?\n]*(?:照片|相片|图片|圖片|图像|圖像)|搜[图圖]|(?:图片|圖片|画像|image)\s*(?:搜索|搜尋|検索|search)"
-    r"|\b(?:find|search|look up|show|fetch)\b[^.!?\n]*\b(?:photos?|pictures?|images?|photographs?)\b"
-    r"|(?:写真|画像)[^。\n]*(?:探し|検索|見せ)|(?:найди|покажи|поищи)[^.!?\n]*(?:фото|снимк|изображени)",
-    re.IGNORECASE,
-)
-_DOMAIN = r"(?:[a-z0-9-]+\.)+[a-z]{2,}"
-_DOMAIN_LIMIT = re.compile(
-    rf"(?:\bsite:\s*|(?:只|[仅僅])(?:查[詢询]?|搜[索尋寻]?|使用|看|用|在|限)|限定|限[於于]|排除|不包括|不要搜"
-    rf"|\b(?:only\s+(?:(?:search|use|from|on|in)\s+)?|exclud(?:e|ing)\s+|(?:limit(?:ed)?|restrict(?:ed)?)\s+to\s+)"
-    rf"|только\s+(?:на\s+)?|исключ\w*\s+)(?:域名|网站|網站)?[为為]?\s*[:：]?\s*(?:https?://)?{_DOMAIN}"
-    rf"|{_DOMAIN}\s*(?:のみ|だけ|を除外|に限定|以外|only\b)"
-    rf"|(?:\bsearch\s+|在\s*)(?:https?://)?{_DOMAIN}\s*(?:\sfor\b|上?搜|上?查)",
-    re.IGNORECASE,
-)
-_RECENCY = re.compile(
-    r"(?:最近|近|过去|過去|直近)\s*[0-9一二两兩三四五六七八九十百]+\s*(?:天|日)"
-    r"|[0-9一二两兩三四五六七八九十百]+\s*(?:天[内內]|日以内)"
-    r"|\b(?:last|past|previous)\s+(?:\d+|one|two|three|seven|thirty)\s+days?\b"
-    r"|(?:последни[ех]|за)\s+\d+\s+(?:дн|ден)",
-    re.IGNORECASE,
-)
-
-
-def needs_scoped_search(prompt: str) -> bool:
-    return any(
-        pattern.search(prompt) for pattern in (_IMAGE_LOOKUP, _DOMAIN_LIMIT, _RECENCY)
-    )
-
+_ALTERNATE_SEARCH_TOOLS = {
+    name
+    for name in WEB_SEARCH_TOOL_NAMES
+    if name.startswith(("web_search_", "image_search_"))
+}
 
 # One instance belongs to one runner. A forced final response can clear its ToolSet.
 current_search: ContextVar[ScopedSearchTool | None] = ContextVar(
@@ -65,22 +38,44 @@ current_search: ContextVar[ScopedSearchTool | None] = ContextVar(
 )
 
 
-def request_tools(tools: list[dict]) -> list[dict]:
+def request_tools(tools: list[dict], *, automatic: bool) -> list[dict]:
     hosted = {"web_search", "web_search_preview"}
     search = current_search.get()
-    if search is not None or any(tool.get("name") == TOOL_NAME for tool in tools):
+    if search is not None and search.called:
         return [
             tool
             for tool in tools
             if tool["type"] not in hosted
+            and tool.get("name") != TOOL_NAME
             and tool.get("name") not in WEB_SEARCH_TOOL_NAMES
-            and not (
-                search is not None and search.called and tool.get("name") == TOOL_NAME
-            )
+        ]
+    if automatic and any(tool.get("name") == TOOL_NAME for tool in tools):
+        # Keep specialist tools such as page extraction and finance lookups.
+        tools = [
+            tool for tool in tools if tool.get("name") not in _ALTERNATE_SEARCH_TOOLS
         ]
     if any(tool["type"] in hosted for tool in tools):
         return tools
     return [*tools, {"type": "web_search", "external_web_access": True}]
+
+
+def routing_instructions(tools: list[dict]) -> str:
+    search = current_search.get()
+    if search is not None and search.called:
+        return (
+            "This lookup is complete. Reply from its tool result; if empty or unsuccessful, "
+            "say so. If image links were sent, briefly acknowledge delivery. Use only returned "
+            "source or image URLs. Only take another action, including generating an image, "
+            "if the current user message explicitly requested that additional action."
+        )
+    if any(tool.get("name") == TOOL_NAME for tool in tools):
+        return (
+            "For ordinary web lookups, use the built-in web_search directly. For existing images "
+            "or an explicit domain or time restriction, use codex_search with structured arguments. "
+            "Choose one route for this lookup, using only the current request's restrictions. "
+            "Generate a new image only when the current user message asks to draw one."
+        )
+    return ""
 
 
 def _domains(values: list[str]) -> list[str]:
@@ -222,7 +217,7 @@ class ScopedSearchTool(FunctionTool):
         super().__init__(
             name=TOOL_NAME,
             description=(
-                "Search the web for information or existing images. Use search_type=image "
+                "Find existing images or web pages within an explicitly requested scope. Use search_type=image "
                 "for photos and web for pages. Put domain and time restrictions from the "
                 "current request in allowed_domains, blocked_domains and recency_days. "
                 "Keep site operators and freshness restrictions out of query. "

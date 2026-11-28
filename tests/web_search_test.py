@@ -193,6 +193,18 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(body["tools"], [WEB_SEARCH_TOOL])
 
+        # A configured function choice must keep its matching tool on the wire.
+        named_choice = {"type": "function", "name": "web_search_tavily"}
+        body, _ = await self._run_query(
+            _new_provider(
+                native_web_search=True, custom_extra_body={"tool_choice": named_choice}
+            ),
+            DEFAULT_SUCCESS,
+            tools=_make_tool_set("codex_search", "web_search_tavily"),
+        )
+        self.assertEqual(body["tool_choice"], named_choice)
+        self.assertIn(named_choice["name"], [t.get("name") for t in body["tools"]])
+
         # Custom function tools default to strict=False unless explicitly set.
         strict_custom = {
             "tools": [
@@ -1062,7 +1074,10 @@ class ScopedSearchTests(RoutingFixture):
             *responses,
         ]
         runner = await self.runner(
-            prompt, _make_tool_set("create_note", "web_search_tavily")
+            prompt,
+            _make_tool_set(
+                "create_note", "web_search_tavily", "tavily_extract_web_page"
+            ),
         )
         first_request = len(self.requests)
         async for _ in runner.step():
@@ -1070,9 +1085,13 @@ class ScopedSearchTests(RoutingFixture):
         async for _ in runner.step():
             pass
         offered = json.loads(self.requests[first_request][1].content)["tools"]
-        self.assertNotIn(WEB_SEARCH_TOOL, offered)
-        self.assertEqual({t["name"] for t in offered}, {"codex_search", "create_note"})
+        self.assertIn(WEB_SEARCH_TOOL, offered)
+        self.assertEqual(
+            {t["name"] for t in offered if t["type"] == "function"},
+            {"codex_search", "create_note", "tavily_extract_web_page"},
+        )
         followup = json.loads(self.requests[-1][1].content)
+        self.assertIn("This lookup is complete.", followup["instructions"])
         self.assertEqual([t.get("name") for t in followup["tools"]], ["create_note"])
         return next(
             item["output"]
@@ -1097,7 +1116,7 @@ class ScopedSearchTests(RoutingFixture):
         )
         self.outcomes["local"] = ["quota"]
         result = await self.search(
-            "帮我找几张大稻埕的夜景照片",
+            "我想要别人拍的大稻埕夜景，给我原图链接。",
             {"query": "大稻埕夜景", "search_type": "image"},
             401,
             httpx.Response(200, json={"output": output, "results": []}),
@@ -1180,7 +1199,11 @@ class ScopedSearchTests(RoutingFixture):
             pass
         self.assertTrue(runner.done())
         [(_, req)] = self.requests[before:]
-        self.assertEqual(json.loads(req.content)["tools"], [WEB_SEARCH_TOOL])
+        offered = json.loads(req.content)["tools"]
+        self.assertIn(WEB_SEARCH_TOOL, offered)
+        self.assertEqual(
+            [t["name"] for t in offered if t["type"] == "function"], ["codex_search"]
+        )
 
         result = await self.search(
             "Find photos of the night sky",

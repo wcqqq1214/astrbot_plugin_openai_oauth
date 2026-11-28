@@ -180,12 +180,7 @@ def install(provider_type: str):
     from . import runtime
     from .image_generation import TOOL_NAME as IMAGE_TOOL_NAME
     from .image_generation import ToolInvocation, tool_invocation, turn_deliveries
-    from .scoped_search import (
-        TOOL_NAME,
-        ScopedSearchTool,
-        current_search,
-        needs_scoped_search,
-    )
+    from .scoped_search import TOOL_NAME, ScopedSearchTool, current_search
 
     state = getattr(ToolLoopAgentRunner, _STATE_ATTR, None)
     first_install = state is None
@@ -288,7 +283,6 @@ def install(provider_type: str):
         if (
             any(p.provider_config.get("type") == provider_type for p in candidates)
             and runtime.native_web_search_enabled()
-            and needs_scoped_search(request.prompt or "")
         ):
             request = copy(request)
             tools = request.func_tool.tools if request.func_tool else []
