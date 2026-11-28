@@ -340,8 +340,10 @@ class ScopedSearchTool(FunctionTool):
                     if key in hit
                 ]
                 rows.append("\n".join(filter(None, [hit.get("title"), *links])))
-            await event.send(MessageChain().message("\n\n".join(rows)))
-            return messages.text("search.images_sent", lang=lang)
+            links_message = "\n\n".join(rows)
+            await event.send(MessageChain().message(links_message))
+            confirmation = messages.text("search.images_sent", lang=lang)
+            return f"{confirmation}\n\n{links_message}"
         chat = chatui_citations.active_chat_run(event)
         bot = bot_citations.current_turn(event)
         for hit in hits:

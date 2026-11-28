@@ -1121,10 +1121,11 @@ class ScopedSearchTests(RoutingFixture):
             401,
             httpx.Response(200, json={"output": output, "results": []}),
         )
-        self.assertEqual(result, provider_module.messages.text("search.images_sent"))
-        delivered = self.event.send.await_args.args[0].chain[0].text.split("\n\n")
+        delivered = self.event.send.await_args.args[0].chain[0].text
+        confirmation = provider_module.messages.text("search.images_sent")
+        self.assertEqual(result, f"{confirmation}\n\n{delivered}")
         self.assertEqual(
-            delivered,
+            delivered.split("\n\n"),
             [
                 "River at night\n[原图](https://cdn.example/river.jpg)\n[来源网页](https://photos.example/night)",
                 "Quay\n[原图](https://cdn.example/quay.jpg)\n[来源网页](https://photos.example/quay)",

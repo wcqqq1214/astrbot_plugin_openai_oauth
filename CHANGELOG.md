@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 搜图结果送达后，模型会收到用户看到的同一份原图和来源页链接，用于准确确认发送结果。
 - 普通网页搜索、已有图片和限定范围的搜索由模型在首轮选择，支持更多自然语言表达。
 - 限定最近天数时，只展示上游发布时间能确认在范围内的结果。只有抓取时间的页面不会被列为近期更新。
 - 仅要求画图时，图片送达后遇到空正文会正常结束。若还要求解释构图，机器人会继续给出文字回复。
@@ -18,6 +19,7 @@
 
 ### Fixed
 
+- Give the model the exact original-image and source-page links delivered to the user so it can accurately acknowledge an image search.
 - Let the model choose native web search or image and scoped search on the first request across differently phrased prompts.
 - For searches limited to the last N days, only include results whose reported publication age fits the window. A recent crawl alone no longer qualifies a page.
 - Finish an image-only request when the picture has been delivered and the model returns no text. Continue the reply when the user also asks for a composition explanation.
