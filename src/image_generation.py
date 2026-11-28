@@ -69,11 +69,23 @@ class ChatAccount:
 class ToolInvocation:
     account: ChatAccount
     runner_timeout: float | None
+    call_id: str | None = None
 
 
+turn_deliveries: ContextVar[dict[str, bool] | None] = ContextVar(
+    "codex_turn_image_deliveries", default=None
+)
 tool_invocation: ContextVar[ToolInvocation | None] = ContextVar(
     "codex_image_tool_invocation", default=None
 )
+
+
+def delivered_image_only(items: list[dict]) -> bool | None:
+    """Only the immediate continuation of a confirmed delivery can finish empty."""
+    deliveries = turn_deliveries.get()
+    if not deliveries or not items or items[-1].get("type") != "function_call_output":
+        return None
+    return deliveries.get(items[-1]["call_id"])
 
 
 def account_identity(snapshot: CredentialSnapshot) -> str:

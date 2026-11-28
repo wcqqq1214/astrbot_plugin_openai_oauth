@@ -6,9 +6,17 @@
 
 - 开启原生网络搜索后，可查找已有图片并打开原图及来源页，也可为单次搜索指定允许域名、排除域名和最近天数。
 
+### 修复
+
+- 仅要求画图时，图片送达后遇到空正文会正常结束。若还要求解释构图，机器人会继续给出文字回复。
+
 ### Added
 
 - Native web search can find existing images with links to originals and source pages. Each search can include or exclude domains and limit results to the last N days.
+
+### Fixed
+
+- Finish an image-only request when the picture has been delivered and the model returns no text. Continue the reply when the user also asks for a composition explanation.
 
 ## [v2.8.0] - 2026-11-28
 

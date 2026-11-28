@@ -149,7 +149,9 @@ class OpenAI_OAuth_Plugin(Star):
                 await event.send(MessageChain().message(error))
 
     @filter.llm_tool(name=image_generation.TOOL_NAME)
-    async def codex_generate_image(self, event: AstrMessageEvent, prompt: str) -> str:
+    async def codex_generate_image(
+        self, event: AstrMessageEvent, prompt: str, image_only: bool = False
+    ) -> str:
         """Generate and send a new image when the user asks for one from text.
 
         For edits to an existing image, use codex_edit_image when available.
@@ -157,10 +159,13 @@ class OpenAI_OAuth_Plugin(Star):
 
         Args:
             prompt(string): Describe the image, including any requested orientation and composition.
+            image_only(boolean): Always specify whether the image fulfills the entire request. Use false if the user also asks for text, such as a composition explanation.
         """
         if error := event.get_extra("_codex_image_edit_error"):
             return error
-        return await self._run_image_tool(event, prompt, edit=False)
+        return await self._run_image_tool(
+            event, prompt, edit=False, image_only=image_only
+        )
 
     @filter.llm_tool(name=image_generation.EDIT_TOOL_NAME)
     async def codex_edit_image(self, event: AstrMessageEvent, prompt: str) -> str:
@@ -179,7 +184,12 @@ class OpenAI_OAuth_Plugin(Star):
         return await self._run_image_tool(event, prompt, edit=True)
 
     async def _run_image_tool(
-        self, event: AstrMessageEvent, prompt: str, *, edit: bool
+        self,
+        event: AstrMessageEvent,
+        prompt: str,
+        *,
+        edit: bool,
+        image_only: bool = False,
     ) -> str:
         reply_language = await _resolve_reply_language(self, event)
         with messages.use_language(reply_language):
@@ -195,7 +205,19 @@ class OpenAI_OAuth_Plugin(Star):
             )
             if edit:
                 event.set_extra("_codex_image_edit_error", error)
-            return error or messages.text("image.sent")
+            if error:
+                return error
+            deliveries = image_generation.turn_deliveries.get()
+            if (
+                not edit
+                and invocation
+                and invocation.call_id
+                and deliveries is not None
+            ):
+                deliveries[invocation.call_id] = image_only is True
+                if not image_only:
+                    return messages.text("image.continue_reply")
+            return messages.text("image.sent")
 
     async def _send_image(
         self,

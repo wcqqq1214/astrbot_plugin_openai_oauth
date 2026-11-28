@@ -19,6 +19,10 @@ if TYPE_CHECKING:
     from astrbot.core.provider.sources.chat_request import ChatAttempt
 
 
+class EmptyImageFollowupError(EmptyModelOutputError):
+    """An image was delivered, but its requested text is still missing."""
+
+
 class CodexStreamMixin:
     """Stream parsing for a Responses provider talking to the Codex backend.
 
@@ -56,6 +60,7 @@ class CodexStreamMixin:
         tools: Any,
         *,
         bot: bot_citations.BotCitations | None = None,
+        image_only_completion: bool | None = None,
         reply_language: str | None = None,
         attempt: ChatAttempt | None = None,
         on_rate_limits: Callable[[list[dict[str, Any]]], None] | None = None,
@@ -257,7 +262,14 @@ class CodexStreamMixin:
                         )
                     completed_output = self._field(event_response, "output")
                     if completed_output:
-                        final = await self._parse_response(event_response, tools)
+                        try:
+                            final = await self._parse_response(event_response, tools)
+                        except EmptyModelOutputError:
+                            if (
+                                image_only_completion is None
+                                or event_type != "response.completed"
+                            ):
+                                raise
                         for index, item in enumerate(completed_output):
                             collect_parts(self._field(item, "content", []) or [], index)
                     elif output_items:
@@ -281,13 +293,36 @@ class CodexStreamMixin:
                 else:
                     # The base parser sees only the terminal event.
                     final.usage = usage
+                # Earlier tool rounds may still need a source overview.
+                turn = bot or bot_citations.current_turn()
+                if (
+                    image_only_completion is not None
+                    and event_type == "response.completed"
+                    and (final is None or not final.tools_call_name)
+                    and not (final and (final.completion_text or "").strip())
+                ):
+                    if not image_only_completion:
+                        raise EmptyImageFollowupError(
+                            f"Image follow-up returned no text. response_id={response_id}"
+                        )
+                    confirmation = MessageChain().message(
+                        messages.text("image.sent", lang=reply_language)
+                    )
+                    if final is None:
+                        final = LLMResponse("assistant", id=response_id, usage=usage)
+                    final.result_chain = confirmation
+                    if turn is None:
+                        yield LLMResponse(
+                            "assistant",
+                            result_chain=confirmation,
+                            is_chunk=True,
+                            id=response_id,
+                        )
                 if final is None:
                     raise EmptyModelOutputError(
                         f"Responses stream returned no usable output. "
                         f"response_id={response_id}"
                     )
-                # Earlier tool rounds may still need a source overview.
-                turn = bot or bot_citations.current_turn()
                 if turn is not None:
                     raw_text = final.completion_text or ""
                     body = turn.render(

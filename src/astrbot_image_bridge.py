@@ -178,7 +178,8 @@ def install(provider_type: str):
     from astrbot.core.agent.tool import ToolSet
 
     from . import runtime
-    from .image_generation import ToolInvocation, tool_invocation
+    from .image_generation import TOOL_NAME as IMAGE_TOOL_NAME
+    from .image_generation import ToolInvocation, tool_invocation, turn_deliveries
     from .scoped_search import (
         TOOL_NAME,
         ScopedSearchTool,
@@ -282,6 +283,7 @@ def install(provider_type: str):
     async def reset(original, runner, provider, request, *args, **kwargs):
         request = _preserve_request_details(request)
         candidates = (provider, *(kwargs.get("fallback_providers") or ()))
+        runner._codex_image_deliveries = {}
         runner._codex_scoped_search = None
         if (
             any(p.provider_config.get("type") == provider_type for p in candidates)
@@ -337,16 +339,27 @@ def install(provider_type: str):
                 yield item
 
     def search_step(original, runner, *args, **kwargs):
-        return bound_items(
+        stream = bound_items(
             original(runner, *args, **kwargs),
             current_search,
             getattr(runner, "_codex_scoped_search", None),
         )
 
+        return bound_items(
+            stream, turn_deliveries, getattr(runner, "_codex_image_deliveries", None)
+        )
+
     def tool_scope(original, runner, request, response, *args, **kwargs):
         binding = getattr(response, "_codex_image_account", None)
         invocation = (
-            ToolInvocation(binding, runner.run_context.tool_call_timeout)
+            ToolInvocation(
+                binding,
+                runner.run_context.tool_call_timeout,
+                response.tools_call_ids[0]
+                if response.tools_call_name == [IMAGE_TOOL_NAME]
+                and response.tools_call_ids
+                else None,
+            )
             if binding is not None
             else None
         )

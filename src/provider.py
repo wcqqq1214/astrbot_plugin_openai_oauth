@@ -41,7 +41,7 @@ from . import (
 )
 from . import usage as usage_service
 from .codex_search import track_web_search
-from .codex_stream import CodexStreamMixin
+from .codex_stream import CodexStreamMixin, EmptyImageFollowupError
 from .credential_store import (
     CredentialCooldownError,
     CredentialError,
@@ -415,6 +415,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         """Stream one request shaped for the Codex backend, retrying only
         temporary failures that happen before any output. The final response is
         built by ``CodexStreamMixin`` from the stream's completed output items."""
+        image_only_completion = image_generation.delivered_image_only(payloads["input"])
         extra_body: dict[str, Any] = {}
         custom_extra_body = self.provider_config.get("custom_extra_body", {})
         if isinstance(custom_extra_body, dict):
@@ -561,6 +562,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                                 on_rate_limits=on_rate_limits,
                                 attempt=attempt,
                                 bot=bot,
+                                image_only_completion=image_only_completion,
                             )
                         ) as responses,
                     ):
@@ -1009,6 +1011,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 async for item in stream:
                     emitted = True
                     yield item
+        except EmptyImageFollowupError:
+            # AstrBot can retry the text continuation even after reasoning deltas.
+            raise
         except Exception as exc:
             if not emitted:
                 localized = _localize_provider_error(exc, lang=reply_language)

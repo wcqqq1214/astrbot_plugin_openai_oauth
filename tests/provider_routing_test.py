@@ -10,7 +10,8 @@ import unittest
 from base64 import b64decode, b64encode
 from collections import OrderedDict
 from contextlib import asynccontextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
+from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,15 +22,24 @@ from zlib import compress, crc32
 sys.path.insert(0, str(Path(__file__).parent))
 import httpx
 from astrbot.core import db_helper
+from astrbot.core.agent.hooks import BaseAgentRunHooks
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.db.po import PlatformMessageHistory
 from astrbot.core.message.components import Reply
 from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
+from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.provider.register import llm_tools
 from local_codex_test import Config, jwt, local, store
 from login_test import payload, plugin, request_context
 from openai import BadRequestError, PermissionDeniedError
 from PIL import Image
+
+if find_spec("astrbot.core.astr_agent_runtime") is not None:
+    from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+else:
+    from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
 
 oauth = importlib.import_module(f"{plugin.__package__}.src.oauth")
 provider_module = importlib.import_module(f"{plugin.__package__}.src.provider")
@@ -399,6 +409,89 @@ class RoutingTests(RoutingFixture):
         )
         await star.remember_image_account(event, self.output[-1])
         return star, event
+
+    async def test_empty_continuation_after_image_delivery(self):
+        def completed(output, *deltas):
+            event = {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp",
+                    "status": "completed",
+                    "output": output,
+                },
+            }
+            return httpx.Response(
+                200,
+                text="".join(
+                    f"data: {json.dumps(item)}\n\n" for item in (*deltas, event)
+                ),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        await self.collect()
+        star, event = await self.image_entrypoints()
+        star.context.get_registered_star = lambda _: star
+        tool = copy(llm_tools.get_func(image_generation.TOOL_NAME))
+        tool.handler = star.codex_generate_image
+        self.addCleanup(runtime.astrbot_image_bridge.install(runtime.PROVIDER_TYPE))
+        runner = ToolLoopAgentRunner()
+        for image_only, delivered in ((True, True), (True, False), (False, True)):
+            with self.subTest(image_only=image_only, delivered=delivered):
+                self.requests.clear()
+                event.send.reset_mock()
+                event.send.side_effect = (
+                    None if delivered else OSError("Delivery failed")
+                )
+                call = {
+                    "type": "function_call",
+                    "name": tool.name,
+                    "call_id": "draw",
+                    "arguments": json.dumps(
+                        {"prompt": "Harbor", "image_only": image_only}
+                    ),
+                }
+                self.outcomes["local"] = [
+                    completed([call]),
+                    image_response(sample_png()),
+                    completed([])
+                    if image_only
+                    else completed(
+                        [],
+                        {
+                            "type": "response.reasoning_summary_text.delta",
+                            "delta": "Planning the reply.",
+                        },
+                    ),
+                ]
+                context = ContextWrapper(
+                    context=SimpleNamespace(event=event, context=star.context)
+                )
+                await runner.reset(
+                    self.provider,
+                    ProviderRequest(
+                        prompt="Draw the harbor", func_tool=ToolSet(tools=[tool])
+                    ),
+                    context,
+                    FunctionToolExecutor(),
+                    BaseAgentRunHooks(),
+                )
+                for _ in range(2):
+                    async for _ in runner.step():
+                        pass
+                event.send.assert_awaited_once()
+                self.assertTrue(runner.done())
+                expected = ["responses", "generations", "responses"]
+                if not (image_only and delivered):
+                    expected.append("responses")
+                self.assertEqual(
+                    [r.url.path.rsplit("/", 1)[-1] for _, r in self.requests], expected
+                )
+                self.assertEqual(
+                    runner.final_llm_resp.completion_text,
+                    plugin.messages.text("image.sent")
+                    if image_only and delivered
+                    else "local",
+                )
 
     async def test_edits_use_each_current_attachment_and_the_serving_account(self):
         self.outcomes["local"] = [429]
