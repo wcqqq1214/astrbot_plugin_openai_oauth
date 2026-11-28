@@ -5,7 +5,7 @@
 <h1 align="center">OpenAI Subscription Sign-in</h1>
 
 <p align="center">
-  Chat, generate images, and search the web in AstrBot with your ChatGPT account—no separate API key needed.
+  Chat, generate images, and search the web in AstrBot with your ChatGPT subscription—no API key needed.
 </p>
 
 <p align="center">
@@ -25,36 +25,33 @@
 </p>
 
 <p align="center">
-  <a href="#sign-in-then-choose-a-model">Quick Start</a> ·
-  <a href="#managing-accounts-and-checking-allowances">Accounts & Allowances</a> ·
-  <a href="#gpt-image-generation-and-image-inputs">Images</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#accounts-and-quotas">Accounts & Quotas</a> ·
+  <a href="#gpt-image-and-image-inputs">Images</a> ·
   <a href="#native-web-search">Native Web Search</a> ·
   <a href="#commands-and-reasoning-effort">Commands & Effort</a> ·
   <a href="#plugin-settings">Plugin Settings</a> ·
-  <a href="#common-questions">FAQ</a>
+  <a href="#faq">FAQ</a>
 </p>
 
 ---
 
-Usage draws from your ChatGPT subscription's included Codex allowance rather than an OpenAI API balance. Requires **AstrBot 4.27.1+** and a ChatGPT account with Codex access.
+Uses the Codex quota included with your ChatGPT subscription rather than an OpenAI API balance. Requires **AstrBot 4.27.1+** and a ChatGPT account with Codex access.
 
-## Sign in, then choose a model
+## Quick start
 
-### Option 1: Use an existing local Codex login
+### Option 1: Reuse a local Codex login
 
-If Codex CLI and AstrBot run on the same machine, the plugin picks up your local Codex login automatically. Select **OpenAI Subscribe** in AstrBot's model settings and add a model; whenever you switch accounts in Codex locally, the next request follows along.
+If Codex CLI and AstrBot run on the same machine, the plugin reads your local login automatically. Select **OpenAI Subscribe** in AstrBot's model settings and add a model.
 
-> Not detected? See [Common questions](#common-questions) below or sign in with a device code instead.
+### Option 2: Sign in with a device code (multi-account)
 
-### Option 2: Sign in with a device code (or add more accounts)
-
-1. Open ChatGPT **Settings → Security and login** and turn on **Enable device code authorization for Codex**.
-2. On the plugin's detail page, open **Plugin Views → providers** and click **Add account → Get device code** (leave the name blank to use the account's ChatGPT email).
-3. Copy the verification link into a browser, sign in to ChatGPT, and enter the device code.
-4. Once you see **Account saved**, add models under **OpenAI Subscribe** in AstrBot's model settings.
+1. In ChatGPT **Settings → Security and login**, turn on **Enable device code authorization for Codex**.
+2. Open **Plugin Views → providers** on the plugin detail page and click **Add account → Get device code**.
+3. Open the verification link in your browser, enter the device code, and then add models under **OpenAI Subscribe** in AstrBot's model settings.
 
 <details>
-<summary>Show where to find the ChatGPT device-code switch</summary>
+<summary>Where to find the ChatGPT device-code switch</summary>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/wcqqq1214/astrbot_plugin_openai_oauth/main/images/enable-device-code-auth-codex.webp" alt="Enable Codex device-code authorization">
@@ -63,89 +60,68 @@ If Codex CLI and AstrBot run on the same machine, the plugin picks up your local
 </details>
 
 > [!IMPORTANT]
-> Each account is stored independently without overwriting existing logins. **Never share your device code; enter it only on OpenAI's official verification page.**
+> You can add multiple independent accounts without overwriting existing logins. Enter device codes only on OpenAI's official verification page.
 
-## Managing accounts and checking allowances
+## Accounts and quotas
 
-The plugin creates a single AstrBot provider source with the fixed ID `OpenAI Subscribe`. Simply choose it when adding models (it cannot be renamed and won't appear under **Add Provider**).
+Manage all accounts under **Plugin Views → providers**:
 
-Manage all accounts in **Plugin Views → providers**:
-
-- **Check allowances**: Click any account row to expand its usage windows (multiple rows can stay open, refreshing every 30 seconds while visible, and chat responses also update reported quota windows passively). Missing windows do not mean unlimited usage.
-- **Edit or disable**: Click the gear icon to rename an account, change its routing mode, or reauthorize/remove device-code accounts. The right-side toggle controls whether new requests use that account; turning it off preserves credentials and lets active requests finish.
-- **Default account & model bindings**: The current default account is marked with a badge in the list. With multiple accounts configured, use an account's gear menu to **Set as default account** (takes effect immediately), or open **OpenAI Subscribe → configured model → Edit → Model account** in AstrBot to pin a model to a specific account or keep **Follow default** (new models follow the default; existing ones retain their bindings).
+- **Check quotas**: Click any account row to expand its quota windows (multiple rows can stay open and auto-refresh every 30 seconds while visible).
+- **Edit or disable**: Click the gear icon to rename an account, change routing, or reauthorize/remove device-code accounts. Use the toggle on the right to enable or disable an account.
+- **Default account & model bindings**: With multiple accounts, use the gear menu to **Set as default**, or bind individual models to a specific account under **Account** in AstrBot's model settings.
+- **Automatic fallback**: Switch routing to **Automatic fallback** in the gear menu to try other enabled accounts in list order when the current account hits a quota limit, login expiry, or transient network error. Once a reply starts streaming text or tool calls, it will not switch mid-turn.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/wcqqq1214/astrbot_plugin_openai_oauth/main/images/providers-overview-en.webp" alt="Account allowance panels">
+  <img src="https://raw.githubusercontent.com/wcqqq1214/astrbot_plugin_openai_oauth/main/images/providers-overview-en.webp" alt="Account quota panels">
   <br>
-  <sub>Account names and allowance values shown above are examples. The page follows AstrBot's language and theme colors (Chinese, English, Russian, and Japanese).</sub>
+  <sub>Follows AstrBot's language and theme colors (Chinese, English, Russian, and Japanese).</sub>
 </p>
 
-Before removing an account, switch the default account elsewhere and clear any model bindings pointing to it. Local Codex is managed on the host and cannot be deleted here.
-
-### Automatic fallback across accounts
-
-Open an account's gear menu, switch routing to **Automatic fallback**, and click **Save**:
-
-| Routing Mode | Behavior |
-| --- | --- |
-| **Fixed account** (default) | Uses only the bound account and returns an error if unavailable. |
-| **Automatic fallback** | Tries the bound account first, then falls back through other enabled, available accounts in list order. |
-
-- **When it triggers**: Switches accounts only (never the model) on exhausted allowances, expired logins, or transient network failures; invalid request parameters fail immediately.
-- **Stream safety**: Once a reply starts streaming text or tool calls, that turn won't switch and restart, and the next request returns to trying the preferred account first.
-
 <details>
-<summary>Show the account settings dialog</summary>
+<summary>Account settings dialog</summary>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/wcqqq1214/astrbot_plugin_openai_oauth/main/images/provider-settings-en.webp" alt="Choose automatic fallback in account settings">
-  <br>
-  <sub>Automatic fallback is selected in this example; click Save to apply it.</sub>
 </p>
 
 </details>
 
-## GPT Image generation and image inputs
+## GPT Image and image inputs
 
-Turn on **GPT Image generation** next to **Native web search** under **Plugin Views → providers**, or in AstrBot's plugin settings. Both controls use the same `image_enabled` setting, which defaults to off. Generation and editing use the current chat account’s subscription allowance.
+Enable **GPT Image generation** under **Plugin Views → providers** or in the plugin settings (off by default):
 
-- **In-chat generation**: Describe an image in an OpenAI Subscribe chat (e.g., *"Draw a portrait poster of a cat holding an umbrella in the rain, with space at the top"*). The model calls `codex_generate_image` to create and send the PNG. Specify orientation, aspect ratio, and composition in your prompt; Codex chooses the pixel dimensions automatically.
-- **Edit an attached image**. Attach one image and write “Keep the person and composition, and change the background to a night scene” in the same message. The model calls `codex_edit_image` to edit the original with the account serving that turn and sends back a PNG. Asking “What’s in this image?” gets a text answer. In ChatUI, say “Keep the composition and change the background to daytime” to edit the most recent image the assistant sent in this chat, even after several text replies. An image attached to your current message takes priority. If the most recent image reply contained several images or its attachment is unavailable, attach the image you want to edit.
-- **Direct `/draw` command**: Send `/draw <prompt>` to skip follow-up questions from the model. It reuses whichever account handled the most recent successful OpenAI Subscribe chat in that conversation (after a plugin reload, send one normal chat message before using `/draw` again).
-- **Account restriction**: Leave `image_account` blank to follow whichever account answered the chat, or set a source ID to allow drawing only on turns handled by that source. Image generation never falls back across accounts.
-- **Automatic input image resizing**: Oversized image attachments sent to the model are automatically resized for Codex (longest edge capped at 2048 px by default, or 6000 px when original detail is requested) while leaving original attachments and AstrBot's shared history untouched.
+- **In-chat generation**: Describe an image in chat (e.g., *"Draw a portrait poster of Manhattan on a rainy night, with space at the top"*) and the model will generate and send the image automatically.
+- **Image editing**: Attach a reference image with instructions (e.g., *"Keep the composition and change the background to a sunny street in Tokyo"*), or ask in ChatUI to edit the most recent image generated by the assistant.
+- **Direct `/draw` command**: Send `/draw <prompt>` to generate an image directly using the conversation's active account.
+- **Automatic input resizing**: Oversized input images are resized automatically for Codex (2048 px max edge by default, 6000 px for original detail) without altering original attachments or chat history.
 
 ## Native web search
 
-Turn on **Native web search** under **Plugin Views → providers** (off by default). When enabled, requests use Codex's built-in `web_search` tool without extra API keys or third-party search services, alongside your existing AstrBot function tools.
+Enable **Native web search** under **Plugin Views → providers** (off by default) to use Codex's built-in web search without extra API keys:
 
-- **In ChatUI**: Expand a search card in the run history to see its queries. Click an inline source card at the position cited by OpenAI, or open **Sources** below the reply to see all cited pages.
-- **In bot replies**: Cited sentences are marked with a bracketed number (reused for the same URL throughout the turn). Depending on the platform adapter, readers can click the number inline, use source buttons below the reply, or read the titles and full URLs listed at the end.
-
-Use natural language to find existing images or narrow a single search.
-
-- “Find a few night photos of Dadaocheng in Taipei.” The reply includes image titles, original image links and source pages when available. “Draw Dadaocheng at night” still uses GPT Image generation.
-- “Only search docs.python.org for the official pathlib documentation.”
-- “Find Python updates from the last 7 days and exclude example.com.”
+- **Citations**: ChatUI shows search queries, clickable inline citation cards, and a **Sources** summary. Bot platforms show numbered markers (`〔1〕`) with links or source buttons.
+- **Image search & scoping**: Use natural language to search for web images or narrow search scope:
+  - *"Find a few night photos of Tokyo Tower or Times Square in New York"* (returns original image links and source pages, whereas *"Draw Tokyo Tower at night"* uses GPT Image generation)
+  - *"Only search docs.python.org for the official pathlib documentation"*
+  - *"Find Python updates from the last 7 days and exclude example.com"*
 
 ## Commands and reasoning effort
 
-`/openai_login` and `/effort` require administrator permissions. Chat replies follow AstrBot's system language by default (falling back to Chinese on older AstrBot versions), or can be set manually via `chat_language` in plugin settings (Chinese, English, Russian, or Japanese).
+`/openai_login` and `/effort` require administrator permissions.
 
-| Command | What it does |
+| Command | Description |
 | --- | --- |
-| `/usage` | Shows the allowance for the account bound to your current model (even if the last reply fell back to another account). |
-| `/openai_login` | Starts a device-code sign-in in a private chat with the bot, named after its ChatGPT email. |
-| `/openai_login cancel` | Cancels a pending device-code sign-in in the current private chat. |
-| `/effort` | Displays the current conversation's reasoning effort and the levels supported by the model. |
-| `/effort high` | Overrides this conversation's reasoning effort starting on the next request. |
-| `/effort default` | Clears the conversation override and restores the model default. |
+| `/usage` | Show remaining quota for the account bound to the current model. |
+| `/openai_login` | Start a device-code login in an admin private chat. |
+| `/openai_login cancel` | Cancel a pending login in the current private chat. |
+| `/effort` | View the current conversation's reasoning effort and supported levels. |
+| `/effort <level>` | Set reasoning effort for the current conversation (e.g. `/effort high`). |
+| `/effort default` | Restore the model's default reasoning effort. |
 
-Reasoning effort is optional (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, depending on the model). `/effort` affects only the current conversation; to set a persistent model default, enter a value under **Custom request body parameters → Reasoning Effort** in the model's settings and save.
+Supported levels: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (model-dependent). To set a persistent model default, enter a value under **Custom request body parameters → Reasoning Effort** in the model settings.
 
 <details>
-<summary>Show where to set the model default</summary>
+<summary>Where to set the model default</summary>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/wcqqq1214/astrbot_plugin_openai_oauth/main/images/reasoning-effort-preset-en.webp" alt="Set Reasoning Effort">
@@ -155,40 +131,32 @@ Reasoning effort is optional (`none`, `minimal`, `low`, `medium`, `high`, `xhigh
 
 ## Plugin settings
 
-Configure the following options in the plugin's settings dialog inside AstrBot:
-
 | Setting | Default | Description |
 | --- | --- | --- |
-| `codex_auth_path` | *(empty)* | Optional full path to a local Codex `auth.json` file. When blank, checks `$CODEX_HOME/auth.json` and `~/.codex/auth.json`. Reload the plugin after saving. |
-| `chat_language` | `auto` (follow system) | Language for `/usage`, `/effort`, `/openai_login`, `/draw`, and provider errors (`auto`, Simplified Chinese, English, Russian, or Japanese). |
-| `image_enabled` | `false` | Enables in-chat GPT Image generation, reference image editing, and the `/draw` command. |
-| `image_account` | *(empty)* | Restricts generation and editing to turns served by the specified account source ID. Blank follows the active chat account. |
+| `codex_auth_path` | *(empty)* | Path to local Codex `auth.json`. Defaults to `$CODEX_HOME/auth.json` or `~/.codex/auth.json`. |
+| `chat_language` | `auto` | Language for command replies and chat errors (`auto`, `zh-CN`, `en-US`, `ru-RU`, `ja-JP`). |
+| `image_enabled` | `false` | Enable in-chat GPT Image generation, image editing, and `/draw`. |
+| `image_account` | *(empty)* | Restrict image generation to a specific account ID. Blank follows the active chat account. |
 
-## Common questions
+## FAQ
 
 ### Local Codex login not detected?
 
-The plugin reads `$CODEX_HOME/auth.json`, or `~/.codex/auth.json` if unset. Set a full file path in `codex_auth_path` and reload the plugin to override it. AstrBot needs read access to the file and write access to its parent directory for automatic token refreshes. Browser-only or keychain-only logins without an `auth.json` file need device-code sign-in instead.
+The plugin checks `$CODEX_HOME/auth.json` and `~/.codex/auth.json` by default, or the path in `codex_auth_path` (AstrBot needs read access to the file and write access to its directory for token refresh). If you don't have an `auth.json` file, use device-code login instead.
 
 ### Running AstrBot in Docker or on a remote server?
 
-Use the plugin's device-code login—the server does not need Node.js, npm, or the Codex CLI. At startup and every six hours, the plugin checks npm for the stable Codex CLI version in the background. By default, model discovery and chat use the highest of the built-in version, the local Codex catalog version, and the stable version retrieved from npm (if npm is unreachable, requests continue with the versions already available).
-
-If the server already runs the Codex CLI, you can also reuse its login. For Docker, mount the entire Codex credentials directory and set `codex_auth_path` to the path of `auth.json` inside the container; the plugin needs directory write access to replace that file atomically when refreshing credentials.
+Use device-code login—no Node.js or Codex CLI installation is required on the server. To reuse a host Codex login in Docker, mount the entire credentials directory with write access and set `codex_auth_path` to the container path of `auth.json`.
 
 ### Need a proxy?
 
-Set `proxy` on the **OpenAI Subscribe** source, or pass `HTTP_PROXY` and `HTTPS_PROXY` to the AstrBot process/container (per-account proxies migrated from older versions are preserved and take precedence). `unsupported_country_region_territory` means OpenAI is rejecting your exit IP region or account eligibility, which the plugin cannot bypass.
-
-### Upgrading from an older version?
-
-Migration is automatic: older separate sources consolidate under **OpenAI Subscribe** while preserving your model IDs, account preferences, and logins.
+Set `proxy` on the **OpenAI Subscribe** source, or configure `HTTP_PROXY` / `HTTPS_PROXY` environment variables. An `unsupported_country_region_territory` error means your exit IP region or account is restricted by OpenAI.
 
 ## Security and disclaimer
 
-- **Credentials and backups**: Local sign-in uses Codex's `auth.json`. Device-code credentials are stored encrypted in `data/cmd_config.json`, using the key in `data/plugin_data/astrbot_plugin_openai_oauth/credential.key` (override with `OPENAI_OAUTH_CREDENTIAL_KEY_FILE`). Keep that key with any backup you restore; losing it or downgrading to a version without encryption requires signing in again.
-- **Dashboard access**: Use HTTPS, a VPN, or an SSH tunnel whenever exposing the AstrBot Dashboard to the internet.
-- **Terms and stability**: Use your own account and follow OpenAI's Terms of Service. This is an unofficial integration using Codex client identifiers to reach ChatGPT backend endpoints outside public API compatibility guarantees; upstream changes may interrupt or limit access at any time.
+- **Credentials & backups**: Device-code credentials are encrypted in `data/cmd_config.json` with the key at `data/plugin_data/astrbot_plugin_openai_oauth/credential.key` (or `OPENAI_OAUTH_CREDENTIAL_KEY_FILE`). Keep the key file when backing up or migrating.
+- **Dashboard access**: Use HTTPS, a VPN, or an SSH tunnel when exposing the AstrBot Dashboard over a public network.
+- **Terms of use**: Use only your own account in accordance with OpenAI's Terms of Service. This plugin is an unofficial integration built on Codex client endpoints and may be affected by upstream changes at any time.
 
 ## Development and license
 
