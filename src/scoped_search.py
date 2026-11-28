@@ -64,7 +64,8 @@ def routing_instructions(tools: list[dict]) -> str:
     if search is not None and search.called:
         return (
             "This lookup is complete. Reply from its tool result; if empty or unsuccessful, "
-            "say so. If image links were sent, briefly acknowledge delivery. Use only returned "
+            "say so. If image links were sent, do not list them again. Describe the photos from "
+            "the supplied information if asked, otherwise briefly confirm delivery. Use only returned "
             "source or image URLs. Only take another action, including generating an image, "
             "if the current user message explicitly requested that additional action."
         )
@@ -211,6 +212,7 @@ def _results(reply: dict, images: bool, recency_days: int | None = None) -> list
 
 class ScopedSearchTool(FunctionTool):
     called = False
+    links_only_delivery: tuple[image_generation.ToolInvocation, str] | None = None
 
     def __init__(self):
         domains = {"type": "array", "maxItems": 20, "items": {"type": "string"}}
@@ -232,6 +234,14 @@ class ScopedSearchTool(FunctionTool):
                 "properties": {
                     "query": {"type": "string"},
                     "search_type": {"type": "string", "enum": ["web", "image"]},
+                    "image_links_only": {
+                        "type": "boolean",
+                        "description": (
+                            "For image searches, set true if sending the results fulfills "
+                            "the entire request. Set false if the user also asks for "
+                            "descriptions, comparisons or any further action."
+                        ),
+                    },
                     "allowed_domains": {
                         **domains,
                         "description": "Only search these hostnames.",
@@ -258,6 +268,7 @@ class ScopedSearchTool(FunctionTool):
         *,
         query: str,
         search_type: str,
+        image_links_only: bool = False,
         allowed_domains: list[str] | None = None,
         blocked_domains: list[str] | None = None,
         recency_days: int | None = None,
@@ -343,6 +354,8 @@ class ScopedSearchTool(FunctionTool):
             links_message = "\n\n".join(rows)
             await event.send(MessageChain().message(links_message))
             confirmation = messages.text("search.images_sent", lang=lang)
+            if image_links_only is True and invocation.call_id:
+                self.links_only_delivery = (invocation, confirmation)
             return f"{confirmation}\n\n{links_message}"
         chat = chatui_citations.active_chat_run(event)
         bot = bot_citations.current_turn(event)

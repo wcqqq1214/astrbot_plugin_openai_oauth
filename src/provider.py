@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 from astrbot.api import logger
+from astrbot.api.event import MessageChain
 from astrbot.core.provider.entities import LLMResponse
 from astrbot.core.provider.register import (
     provider_cls_map,
@@ -989,6 +990,20 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             extra_user_content_parts=extra_user_content_parts,
             **kwargs,
         )
+        search = scoped_search.current_search.get()
+        if search and search.links_only_delivery and payloads["input"]:
+            invocation, confirmation = search.links_only_delivery
+            last = payloads["input"][-1]
+            if (
+                last.get("type") == "function_call_output"
+                and last["call_id"] == invocation.call_id
+            ):
+                chain = MessageChain().message(confirmation)
+                yield LLMResponse("assistant", result_chain=chain, is_chunk=True)
+                final = LLMResponse("assistant", result_chain=chain)
+                final._codex_image_account = invocation.account
+                yield final
+                return
         await image_input.resize_input_images(payloads["input"])
         if (func_tool and not func_tool.empty()) or (
             runtime.native_web_search_enabled() and tool_choice != "auto"

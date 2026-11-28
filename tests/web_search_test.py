@@ -1053,7 +1053,7 @@ class ScopedSearchTests(RoutingFixture):
         )
         return runner
 
-    async def search(self, prompt, arguments, *responses, source="other"):
+    async def run_search(self, prompt, arguments, *responses, source="other"):
         call = {
             "id": "fc1",
             "call_id": "call1",
@@ -1090,6 +1090,10 @@ class ScopedSearchTests(RoutingFixture):
             {t["name"] for t in offered if t["type"] == "function"},
             {"codex_search", "create_note", "tavily_extract_web_page"},
         )
+        return runner
+
+    async def search(self, prompt, arguments, *responses, source="other"):
+        await self.run_search(prompt, arguments, *responses, source=source)
         followup = json.loads(self.requests[-1][1].content)
         self.assertIn("This lookup is complete.", followup["instructions"])
         self.assertEqual([t.get("name") for t in followup["tools"]], ["create_note"])
@@ -1116,8 +1120,8 @@ class ScopedSearchTests(RoutingFixture):
         )
         self.outcomes["local"] = ["quota"]
         result = await self.search(
-            "我想要别人拍的大稻埕夜景，给我原图链接。",
-            {"query": "大稻埕夜景", "search_type": "image"},
+            "找几张大稻埕夜景，给我原图链接，再介绍每张照片。",
+            {"query": "大稻埕夜景", "search_type": "image", "image_links_only": False},
             401,
             httpx.Response(200, json={"output": output, "results": []}),
         )
@@ -1156,6 +1160,26 @@ class ScopedSearchTests(RoutingFixture):
             },
         )
         self.assertEqual(self.transports[-1][0], "http://other:8080")
+
+    async def test_delivered_image_links_only_finish_with_confirmation(self):
+        runner = await self.run_search(
+            "找一张大稻埕夜景照片。",
+            {"query": "大稻埕夜景", "search_type": "image", "image_links_only": True},
+            httpx.Response(
+                200, json={"output": "Night\nImage URL: https://cdn.example/night.jpg"}
+            ),
+            source="local",
+        )
+        self.event.send.assert_awaited_once()
+        self.assertTrue(runner.done())
+        self.assertEqual(
+            runner.final_llm_resp.completion_text,
+            provider_module.messages.text("search.images_sent"),
+        )
+        self.assertEqual(
+            [req.url.path.rsplit("/codex/", 1)[-1] for _, req in self.requests],
+            ["responses", "alpha/search"],
+        )
 
     async def test_scope_rejection_empty_search_and_toggle(self):
         args = {

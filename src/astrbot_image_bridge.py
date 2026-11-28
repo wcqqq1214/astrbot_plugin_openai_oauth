@@ -350,7 +350,7 @@ def install(provider_type: str):
                 binding,
                 runner.run_context.tool_call_timeout,
                 response.tools_call_ids[0]
-                if response.tools_call_name == [IMAGE_TOOL_NAME]
+                if response.tools_call_name in ([IMAGE_TOOL_NAME], [TOOL_NAME])
                 and response.tools_call_ids
                 else None,
             )
