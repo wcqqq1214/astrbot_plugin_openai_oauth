@@ -8,7 +8,8 @@
 
 ### 修复
 
-- 纯搜图只列一次原图和来源页链接，送达后简短确认。KOOK 拒收清单时会提示发送失败。若还要求介绍照片，机器人会参考上游图注继续回答。
+- 纯搜图只列一次原图和来源页链接，通过 AstrBot 发送后简短回复。若还要求介绍照片，机器人会参考上游图注继续回答。
+- 搜索过程中追加新问题时，可以继续搜索。中文冒号后的裸网址与相邻引用指向同一页时只展示一次。
 - 限定搜索保留指定的完整域名，搜索后仍可调用网页提取等独立工具。支持行内链接的 Bot 平台会省去来源区中与正文重复的网址。
 - 普通网页搜索、已有图片和限定范围的搜索由模型在首轮选择，支持更多自然语言表达。
 - 限定最近天数时，只展示上游发布时间能确认在范围内的结果。只有抓取时间的页面不会被列为近期更新。
@@ -20,7 +21,8 @@
 
 ### Fixed
 
-- Show original-image and source-page links once, then briefly confirm delivery. Report a delivery failure if KOOK rejects the list. Use upstream captions when the user also asks about the photos.
+- Send original-image and source-page links once through AstrBot, then give a brief reply. Use upstream captions when the user also asks about the photos.
+- Allow a new search when the user adds a follow-up during a lookup. Collapse a bare URL after a Chinese colon when the adjacent citation links to the same page.
 - Preserve the requested hostname in scoped searches and keep tools such as page extraction available afterward. On bot platforms with inline links, omit source URLs already visible in the answer.
 - Let the model choose native web search or image and scoped search on the first request across differently phrased prompts.
 - For searches limited to the last N days, only include results whose reported publication age fits the window. A recent crawl alone no longer qualifies a page.

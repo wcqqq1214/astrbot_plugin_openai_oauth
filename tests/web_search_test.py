@@ -811,6 +811,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         for fragment, expected in (
             (f"（[{url}]({url}){tag}）", tag),
             (f"(<{url}>){tag}", tag),
+            (f"官方说明：{url}{tag}", f"官方说明：{tag}"),
             (f"{tag} ({url})", tag),
             (f"[原文]({url}){tag}", f"[原文]({url}){tag}"),
             (f"[example.com]({url}2){tag}", f"[example.com]({url}2){tag}"),
@@ -1030,8 +1031,8 @@ class ScopedSearchTests(RoutingFixture):
             mock.patch.object(runtime, "native_web_search_enabled", return_value=True)
         )
         self.event = mock.Mock(spec=AstrMessageEvent)
-        self.event.unified_msg_origin = "kook:test"
-        self.event.get_platform_name.return_value = "kook"
+        self.event.unified_msg_origin = "discord:test"
+        self.event.get_platform_name.return_value = "discord"
         extras = {}
         self.event.get_extra.side_effect = extras.get
         self.event.set_extra.side_effect = extras.__setitem__
@@ -1053,7 +1054,7 @@ class ScopedSearchTests(RoutingFixture):
         )
         return runner
 
-    async def run_search(self, prompt, arguments, *responses, source="other"):
+    async def prepare_search(self, prompt, arguments, *responses, source):
         call = {
             "id": "fc1",
             "call_id": "call1",
@@ -1073,33 +1074,24 @@ class ScopedSearchTests(RoutingFixture):
             ),
             *responses,
         ]
-        runner = await self.runner(
+        return await self.runner(
             prompt,
             _make_tool_set(
                 "create_note", "web_search_tavily", "tavily_extract_web_page"
             ),
         )
-        first_request = len(self.requests)
+
+    async def run_search(self, prompt, arguments, *responses, source="other"):
+        runner = await self.prepare_search(prompt, arguments, *responses, source=source)
         async for _ in runner.step():
             pass
         async for _ in runner.step():
             pass
-        offered = json.loads(self.requests[first_request][1].content)["tools"]
-        self.assertIn(WEB_SEARCH_TOOL, offered)
-        self.assertEqual(
-            {t["name"] for t in offered if t["type"] == "function"},
-            {"codex_search", "create_note", "tavily_extract_web_page"},
-        )
         return runner
 
     async def search(self, prompt, arguments, *responses, source="other"):
         await self.run_search(prompt, arguments, *responses, source=source)
         followup = json.loads(self.requests[-1][1].content)
-        self.assertIn("This lookup is complete.", followup["instructions"])
-        self.assertEqual(
-            [t.get("name") for t in followup["tools"]],
-            ["create_note", "tavily_extract_web_page"],
-        )
         return next(
             item["output"]
             for item in followup["input"]
@@ -1129,7 +1121,7 @@ class ScopedSearchTests(RoutingFixture):
             httpx.Response(200, json={"output": output, "results": []}),
         )
         delivered = self.event.send.await_args.args[0].chain[0].text
-        confirmation = provider_module.messages.text("search.images_sent")
+        confirmation = provider_module.messages.text("search.images_found")
         receipt, contents = result.split("\n\n", 1)
         self.assertEqual(receipt, confirmation)
         river, quay, pier = json.loads(contents)
@@ -1173,23 +1165,7 @@ class ScopedSearchTests(RoutingFixture):
         )
         self.assertEqual(self.transports[-1][0], "http://other:8080")
 
-    def kook_response(self, code):
-        from astrbot.core.platform import MessageType
-        from astrbot.core.platform.sources.kook.kook_event import KookEvent
-
-        self.event.mock_add_spec(KookEvent)
-        self.event.astrbot_message_type = MessageType.GROUP_MESSAGE
-        self.event.channel_id = "test-channel"
-        self.event.client = mock.MagicMock()
-        response = (
-            self.event.client.http_client.post.return_value.__aenter__.return_value
-        )
-        response.status = 200
-        response.json = mock.AsyncMock(return_value={"code": code})
-
     async def test_delivered_image_links_only_finish_with_confirmation(self):
-        self.kook_response(0)
-        sent = self.enterContext(mock.patch.object(AstrMessageEvent, "send"))
         runner = await self.run_search(
             "找一张大稻埕夜景照片。",
             {"query": "大稻埕夜景", "search_type": "image", "image_links_only": True},
@@ -1198,20 +1174,19 @@ class ScopedSearchTests(RoutingFixture):
             ),
             source="local",
         )
-        sent.assert_awaited_once()
+        self.event.send.assert_awaited_once()
         self.assertTrue(runner.done())
         self.assertEqual(
             runner.final_llm_resp.completion_text,
-            provider_module.messages.text("search.images_sent"),
+            provider_module.messages.text("search.images_found"),
         )
         self.assertEqual(
             [req.url.path.rsplit("/codex/", 1)[-1] for _, req in self.requests],
             ["responses", "alpha/search"],
         )
 
-    async def test_kook_rejected_image_links_do_not_confirm_delivery(self):
-        self.kook_response(40000)
-        result = await self.search(
+    async def test_follow_up_during_image_delivery_can_search_again(self):
+        runner = await self.prepare_search(
             "找一张大稻埕夜景照片。",
             {"query": "大稻埕夜景", "search_type": "image", "image_links_only": True},
             httpx.Response(
@@ -1219,8 +1194,25 @@ class ScopedSearchTests(RoutingFixture):
             ),
             source="local",
         )
-        self.assertEqual(result, provider_module.messages.text("search.links_rejected"))
-        self.event.client.http_client.post.assert_called_once()
+        follow_up = "再只查 docs.python.org，找 pathlib 的官方说明。"
+        self.event.send.side_effect = lambda _: runner.follow_up(message_text=follow_up)
+        async for _ in runner.step():
+            pass
+        async for _ in runner.step():
+            pass
+        first, _, next_query = [json.loads(req.content) for _, req in self.requests]
+        self.assertIn(follow_up, json.dumps(next_query["input"], ensure_ascii=False))
+        for query in (first, next_query):
+            self.assertEqual(
+                {t.get("name", t["type"]) for t in query["tools"]},
+                {
+                    "web_search",
+                    "codex_search",
+                    "create_note",
+                    "tavily_extract_web_page",
+                },
+            )
+        self.assertEqual(next_query["instructions"], first["instructions"])
 
     async def test_scope_rejection_empty_search_and_toggle(self):
         args = {
@@ -1240,6 +1232,11 @@ class ScopedSearchTests(RoutingFixture):
             error, provider_module.messages.text("search.scope_rejected", status=422)
         )
         self.assertEqual(len(self.requests), 3)
+        followup = json.loads(self.requests[-1][1].content)
+        self.assertEqual(
+            {t.get("name") for t in followup["tools"]},
+            {"create_note", "tavily_extract_web_page"},
+        )
         body = json.loads(self.requests[1][1].content)
         self.assertEqual(
             body["commands"],

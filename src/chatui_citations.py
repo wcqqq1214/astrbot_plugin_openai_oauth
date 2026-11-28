@@ -34,7 +34,7 @@ def compact_citation(url: str, cards: str) -> Callable[[str], str]:
     target = re.escape(url)
     # Bare URLs need their own boundaries: a URL may be part of another
     # destination, and a descriptive Markdown link ends in its URL too.
-    bare = rf"(?<![^\s(（>])(?<!\]\(){target}(?=$|[\s)）。，！？]|{cards})"
+    bare = rf"(?<![^\s(（>：])(?<!\]\(){target}(?=$|[\s)）。，！？]|{cards})"
     link = rf"(?:\[(?:(?i:{label})|{target})\]\((?:{target}|<{target}>)\)|<{target}>|{bare})"
     wrapped = rf"(?<![!\\\]])(?:\([ \t]*{link}[ \t]*\)|（[ \t]*{link}[ \t]*）|{link})"
     # The annotation may end on either side of the closing parenthesis.

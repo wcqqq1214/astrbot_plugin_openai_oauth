@@ -291,6 +291,15 @@ def install(provider_type: str):
         return await original(runner, provider, request, *args, **kwargs)
 
     def provider_tools(original, runner):
+        search = getattr(runner, "_codex_scoped_search", None)
+        if search is not None:
+            # AstrBot numbers accepted follow-ups and removes them from the queue
+            # when it includes them in the model's input.
+            consumed = runner._follow_up_seq - len(runner._pending_follow_ups)
+            if consumed != search.consumed_follow_ups:
+                search.consumed_follow_ups = consumed
+                search.called = False
+                search.links_only_delivery = None
         tools = original(runner)
         if (
             tools

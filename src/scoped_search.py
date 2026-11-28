@@ -11,11 +11,8 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
-from astrbot.api.event import AstrMessageEvent, MessageChain
+from astrbot.api.event import MessageChain
 from astrbot.core.agent.tool import FunctionTool
-from astrbot.core.platform import MessageType
-from astrbot.core.platform.sources.kook.kook_event import KookEvent
-from astrbot.core.platform.sources.kook.kook_types import KookApiPaths, KookMessageType
 
 if find_spec("astrbot.core.astr_agent_runtime") is not None:
     from astrbot.core.astr_agent_runtime.tools.web_search_tools import (
@@ -67,10 +64,10 @@ def routing_instructions(tools: list[dict]) -> str:
     if search is not None and search.called:
         return (
             "This lookup is complete. Reply from its tool result; if empty or unsuccessful, "
-            "say so. If the tool confirmed delivery, acknowledge only the links listed for each "
-            "photo, including a source page only when that photo has a source_url. For requested "
-            "descriptions, use the supplied captions and refer to the delivered photos by number "
-            "or title without repeating links. Otherwise keep the delivery confirmation brief. "
+            "say so. A status line followed by image results means AstrBot handled the link list. "
+            "Refer to a source page only when that photo has a source_url. For requested descriptions, "
+            "use the supplied captions and refer to the photos by number "
+            "or title without repeating links. Otherwise briefly acknowledge finding the images. "
             "For web results, cite only returned sources. Only take another action, including generating an image, "
             "if the current user message explicitly requested that additional action."
         )
@@ -221,26 +218,8 @@ def _results(reply: dict, images: bool, recency_days: int | None = None) -> list
     return hits
 
 
-async def _send_kook_image_links(event: KookEvent, text: str) -> bool:
-    # KookEvent.send converts a rejected text message into a separate error message.
-    endpoint = (
-        KookApiPaths.DIRECT_MESSAGE_CREATE
-        if event.astrbot_message_type == MessageType.FRIEND_MESSAGE
-        else KookApiPaths.CHANNEL_MESSAGE_CREATE
-    )
-    payload = {
-        "target_id": event.channel_id,
-        "type": KookMessageType.KMARKDOWN,
-        "content": text,
-    }
-    async with event.client.http_client.post(endpoint, json=payload) as response:
-        if response.status != 200 or (await response.json())["code"] != 0:
-            return False
-    await AstrMessageEvent.send(event, MessageChain().message(text))
-    return True
-
-
 class ScopedSearchTool(FunctionTool):
+    consumed_follow_ups = 0
     called = False
     links_only_delivery: tuple[image_generation.ToolInvocation, str] | None = None
 
@@ -381,13 +360,8 @@ class ScopedSearchTool(FunctionTool):
                     if key in hit
                 ]
                 rows.append("\n".join(filter(None, [hit.get("title"), *links])))
-            links_message = "\n\n".join(rows)
-            if isinstance(event, KookEvent):
-                if not await _send_kook_image_links(event, links_message):
-                    return messages.text("search.links_rejected", lang=lang)
-            else:
-                await event.send(MessageChain().message(links_message))
-            confirmation = messages.text("search.images_sent", lang=lang)
+            await event.send(MessageChain().message("\n\n".join(rows)))
+            confirmation = messages.text("search.images_found", lang=lang)
             if image_links_only is True and invocation.call_id:
                 self.links_only_delivery = (invocation, confirmation)
             return f"{confirmation}\n\n{json.dumps(hits, ensure_ascii=False)}"
