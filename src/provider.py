@@ -10,6 +10,7 @@ from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from copy import deepcopy
 from typing import Any
 
+import httpx
 from astrbot.api import logger
 from astrbot.core.provider.entities import LLMResponse
 from astrbot.core.provider.register import (
@@ -36,6 +37,7 @@ from . import (
     messages,
     oauth,
     runtime,
+    scoped_search,
 )
 from . import usage as usage_service
 from .codex_search import track_web_search
@@ -327,6 +329,61 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         ) as transport:
             yield transport, headers
 
+    @asynccontextmanager
+    async def post_for_chat_account(
+        self,
+        account: image_generation.ChatAccount,
+        path: str,
+        body: dict,
+        *,
+        timeout: float,
+        extra_headers: Callable[[], dict[str, str]] | None = None,
+    ):
+        """Keep tool dispatch and its one auth retry on the serving login."""
+        coordinator = runtime.get_coordinator()
+
+        def validate(snapshot: CredentialSnapshot) -> None:
+            if image_generation.account_identity(snapshot) != account.identity:
+                raise CredentialSourceError("The chat account changed.")
+
+        for refresh in (False, True):
+            validate(coordinator.ensure_inference_available(account.source_id))
+            snapshot = await coordinator.get_snapshot(
+                account.source_id, force_refresh=refresh, validate_snapshot=validate
+            )
+            validate(snapshot)
+            async with self.source_transport(snapshot) as (transport, source_headers):
+                current = coordinator.ensure_inference_available(account.source_id)
+                validate(current)
+                if current.access_token != snapshot.access_token:
+                    raise CredentialSourceError("The chat credentials changed.")
+                request_headers = httpx.Headers(source_headers)
+                request_headers.update(
+                    {
+                        "Authorization": f"Bearer {snapshot.access_token}",
+                        "Accept": "application/json",
+                        "Content-Type": "application/json",
+                        **(extra_headers() if extra_headers else {}),
+                    }
+                )
+                async with transport.stream(
+                    "POST",
+                    f"{CODEX_BASE}/{path}",
+                    json=body,
+                    headers=request_headers,
+                    follow_redirects=False,
+                    timeout=timeout,
+                ) as response:
+                    if response.status_code != 401:
+                        yield response
+                        return
+                    if refresh:
+                        coordinator.mark_reauthentication(snapshot)
+                        raise ReauthenticationRequiredError(
+                            "Sign in to this Provider again.",
+                            credential_origin=snapshot.credential_origin,
+                        )
+
     def _convert_chat_messages_to_response_input(
         self, messages: list[dict]
     ) -> list[dict]:
@@ -363,30 +420,26 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         if isinstance(custom_extra_body, dict):
             extra_body.update(deepcopy(custom_extra_body))
 
+        native_search = runtime.native_web_search_enabled()
         if tools:
             functions = [
                 {"type": "function", **tool["function"]}
                 for tool in tools.openai_schema()
+                if native_search or tool["function"]["name"] != scoped_search.TOOL_NAME
             ]
             if functions:
                 payloads["tools"] = functions
                 payloads.setdefault("tool_choice", "auto")
 
-        if runtime.native_web_search_enabled():
-            # Extend the tool list that would actually be sent by the SDK.
+        if native_search:
             configured_tools = extra_body.pop("tools", payloads.get("tools")) or []
-            if not any(
-                tool["type"] in {"web_search", "web_search_preview"}
-                for tool in configured_tools
-            ):
-                configured_tools = [
-                    *configured_tools,
-                    {"type": "web_search", "external_web_access": True},
-                ]
+            configured_tools = scoped_search.request_tools(configured_tools)
             payloads["tools"] = configured_tools
-            if payloads.get("tool_choice", "auto") == "auto":
-                payloads["tool_choice"] = extra_body.get("tool_choice", "auto")
-            extra_body.pop("tool_choice", None)
+            choice = payloads.get("tool_choice", "auto")
+            configured_choice = extra_body.pop("tool_choice", "auto")
+            if choice == "auto":
+                choice = configured_choice
+            payloads["tool_choice"] = choice if configured_tools else "none"
 
         choice = extra_body.get("tool_choice", payloads.get("tool_choice"))
         bot = bot_citations.for_request(

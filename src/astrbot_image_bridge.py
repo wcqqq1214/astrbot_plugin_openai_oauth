@@ -175,8 +175,16 @@ class ImageBridgeCompatibilityError(RuntimeError):
 def install(provider_type: str):
     """Enable stable dispatchers without removing another plugin's wrappers."""
     from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+    from astrbot.core.agent.tool import ToolSet
 
+    from . import runtime
     from .image_generation import ToolInvocation, tool_invocation
+    from .scoped_search import (
+        TOOL_NAME,
+        ScopedSearchTool,
+        current_search,
+        needs_scoped_search,
+    )
 
     state = getattr(ToolLoopAgentRunner, _STATE_ATTR, None)
     first_install = state is None
@@ -196,6 +204,13 @@ def install(provider_type: str):
     targets.extend(
         [
             (ToolLoopAgentRunner, "reset", "reset", first_install),
+            (ToolLoopAgentRunner, "step", "search_step", "search_step" not in state),
+            (
+                ToolLoopAgentRunner,
+                "_func_tool_for_provider",
+                "provider_tools",
+                "provider_tools" not in state,
+            ),
             (ProviderRequest, "assemble_context", "assemble", first_install),
             (
                 ToolLoopAgentRunner,
@@ -265,9 +280,30 @@ def install(provider_type: str):
         return preview
 
     async def reset(original, runner, provider, request, *args, **kwargs):
-        return await original(
-            runner, provider, _preserve_request_details(request), *args, **kwargs
-        )
+        request = _preserve_request_details(request)
+        candidates = (provider, *(kwargs.get("fallback_providers") or ()))
+        runner._codex_scoped_search = None
+        if (
+            any(p.provider_config.get("type") == provider_type for p in candidates)
+            and runtime.native_web_search_enabled()
+            and needs_scoped_search(request.prompt or "")
+        ):
+            request = copy(request)
+            tools = request.func_tool.tools if request.func_tool else []
+            runner._codex_scoped_search = ScopedSearchTool()
+            request.func_tool = ToolSet(tools=[*tools, runner._codex_scoped_search])
+        return await original(runner, provider, request, *args, **kwargs)
+
+    def provider_tools(original, runner):
+        tools = original(runner)
+        if (
+            tools
+            and tools.get_tool(TOOL_NAME)
+            and runner.provider.provider_config.get("type") != provider_type
+        ):
+            tools = copy(tools)
+            tools.remove_tool(TOOL_NAME)
+        return tools
 
     async def assemble(original, request):
         message = await original(request)
@@ -288,25 +324,37 @@ def install(provider_type: str):
         response._codex_image_account = getattr(result[0], "_codex_image_account", None)
         return result
 
-    async def tool_scope(original, runner, request, response, *args, **kwargs):
+    async def bound_items(stream, variable, value):
+        async with aclosing(stream):
+            while True:
+                token = variable.set(value)
+                try:
+                    item = await anext(stream)
+                except StopAsyncIteration:
+                    return
+                finally:
+                    variable.reset(token)
+                yield item
+
+    def search_step(original, runner, *args, **kwargs):
+        return bound_items(
+            original(runner, *args, **kwargs),
+            current_search,
+            getattr(runner, "_codex_scoped_search", None),
+        )
+
+    def tool_scope(original, runner, request, response, *args, **kwargs):
         binding = getattr(response, "_codex_image_account", None)
         invocation = (
             ToolInvocation(binding, runner.run_context.tool_call_timeout)
             if binding is not None
             else None
         )
-        async with aclosing(
-            original(runner, request, response, *args, **kwargs)
-        ) as stream:
-            while True:
-                token = tool_invocation.set(invocation)
-                try:
-                    item = await anext(stream)
-                except StopAsyncIteration:
-                    return
-                finally:
-                    tool_invocation.reset(token)
-                yield item
+        return bound_items(
+            original(runner, request, response, *args, **kwargs),
+            tool_invocation,
+            invocation,
+        )
 
     generation = object()
     handlers = {
@@ -316,7 +364,9 @@ def install(provider_type: str):
         "prepare": prepare,
         "compress": compress,
         "reset": reset,
+        "search_step": search_step,
         "assemble": assemble,
+        "provider_tools": provider_tools,
         "sanitize": sanitize,
         "tool_scope": tool_scope,
         "tool_requery": tool_requery,

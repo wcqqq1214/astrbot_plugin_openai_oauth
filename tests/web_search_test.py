@@ -9,7 +9,9 @@ import sys
 import unittest
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
+from importlib.util import find_spec
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -19,10 +21,21 @@ os.chdir(ASTRBOT_ROOT)
 
 import httpx
 import source_lifecycle_test as lifecycle_fixtures
+from astrbot.api.event import AstrMessageEvent
+from astrbot.core.agent.hooks import BaseAgentRunHooks
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
+from astrbot.core.provider.entities import ProviderRequest
 from astrbot.dashboard.services import chat_service
 from openai import AsyncOpenAI
+from provider_routing_test import RoutingFixture
+
+if find_spec("astrbot.core.astr_agent_runtime") is not None:
+    from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+else:
+    from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
 
 package = lifecycle_fixtures.runtime.__package__.rsplit(".", 1)[0]
 provider_module = lifecycle_fixtures.provider_module
@@ -993,6 +1006,267 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final.tools_call_name, ["lookup"])
         self.assertEqual(final.tools_call_args, [{"key": "val"}])
         self.assertEqual(final.tools_call_ids, ["call_1"])
+
+
+class ScopedSearchTests(RoutingFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.provider.provider_config["type"] = runtime.PROVIDER_TYPE
+        self.addCleanup(runtime.astrbot_image_bridge.install(runtime.PROVIDER_TYPE))
+        self.addCleanup(runtime.chatui_citations.install())
+        self.enabled = self.enterContext(
+            mock.patch.object(runtime, "native_web_search_enabled", return_value=True)
+        )
+        self.event = mock.Mock(spec=AstrMessageEvent)
+        self.event.unified_msg_origin = "kook:test"
+        self.event.get_platform_name.return_value = "kook"
+        extras = {}
+        self.event.get_extra.side_effect = extras.get
+        self.event.set_extra.side_effect = extras.__setitem__
+        host = SimpleNamespace(
+            get_provider_by_id=lambda _: self.provider, get_config=lambda **_: {}
+        )
+        self.context = ContextWrapper(
+            context=SimpleNamespace(event=self.event, context=host)
+        )
+
+    async def runner(self, prompt, tools=None, contexts=None):
+        runner = ToolLoopAgentRunner()
+        await runner.reset(
+            self.provider,
+            ProviderRequest(prompt=prompt, func_tool=tools, contexts=contexts or []),
+            self.context,
+            FunctionToolExecutor(),
+            BaseAgentRunHooks(),
+        )
+        return runner
+
+    async def search(self, prompt, arguments, *responses, source="other"):
+        call = {
+            "id": "fc1",
+            "call_id": "call1",
+            "type": "function_call",
+            "name": "codex_search",
+            "arguments": json.dumps(arguments),
+        }
+        done = {
+            "type": "response.completed",
+            "response": {"id": "r1", "status": "completed", "output": [call]},
+        }
+        self.outcomes[source] = [
+            httpx.Response(
+                200,
+                text=f"data: {json.dumps(done)}\n\n",
+                headers={"content-type": "text/event-stream"},
+            ),
+            *responses,
+        ]
+        runner = await self.runner(
+            prompt, _make_tool_set("create_note", "web_search_tavily")
+        )
+        first_request = len(self.requests)
+        async for _ in runner.step():
+            pass
+        async for _ in runner.step():
+            pass
+        offered = json.loads(self.requests[first_request][1].content)["tools"]
+        self.assertNotIn(WEB_SEARCH_TOOL, offered)
+        self.assertEqual({t["name"] for t in offered}, {"codex_search", "create_note"})
+        followup = json.loads(self.requests[-1][1].content)
+        self.assertEqual([t.get("name") for t in followup["tools"]], ["create_note"])
+        return next(
+            item["output"]
+            for item in followup["input"]
+            if item.get("type") == "function_call_output"
+        )
+
+    async def test_image_results_keep_each_original_and_optional_page(self):
+        # Same block separators and caption boundaries as magpie's codex-image-search.json.
+        output = ("-" * 80 + "\n").join(
+            (
+                (
+                    "River at night (https://photos.example/night)\nciteturn0image0 \n"
+                    "Image URL: https://cdn.example/river.jpg# River at night\nLights."
+                ),
+                (
+                    "\ue200cite\ue202Quay\ue201 (https://photos.example/quay)\nciteturn0image1 \n"
+                    "Image URL: https://cdn.example/quay.jpg# Quay"
+                ),
+                "Pier\nciteturn0image2 \nImage URL: https://cdn.example/pier.jpg# Pier",
+            )
+        )
+        self.outcomes["local"] = ["quota"]
+        result = await self.search(
+            "帮我找几张大稻埕的夜景照片",
+            {"query": "大稻埕夜景", "search_type": "image"},
+            401,
+            httpx.Response(200, json={"output": output, "results": []}),
+        )
+        self.assertEqual(result, provider_module.messages.text("search.images_sent"))
+        delivered = self.event.send.await_args.args[0].chain[0].text.split("\n\n")
+        self.assertEqual(
+            delivered,
+            [
+                "River at night\n[原图](https://cdn.example/river.jpg)\n[来源网页](https://photos.example/night)",
+                "Quay\n[原图](https://cdn.example/quay.jpg)\n[来源网页](https://photos.example/quay)",
+                "Pier\n[原图](https://cdn.example/pier.jpg)",
+            ],
+        )
+        self.assertEqual(
+            self.requested(), ["local", "other", "other", "other", "other"]
+        )
+        chat, first, retry = [req for _, req in self.requests[1:4]]
+        for req in (first, retry):
+            self.assertEqual(req.url.path, "/backend-api/codex/alpha/search")
+            self.assertEqual(
+                req.headers["chatgpt-account-id"], chat.headers["chatgpt-account-id"]
+            )
+        self.assertNotEqual(
+            first.headers["authorization"], retry.headers["authorization"]
+        )
+        body = json.loads(first.content)
+        self.assertEqual(body, json.loads(retry.content))
+        self.assertEqual(body["commands"], {"image_query": [{"q": "大稻埕夜景"}]})
+        self.assertEqual(
+            body["settings"],
+            {
+                "allowed_callers": ["direct"],
+                "external_web_access": True,
+                "image_settings": {"max_results": 6, "caption": True},
+            },
+        )
+        self.assertEqual(self.transports[-1][0], "http://other:8080")
+
+    async def test_scope_rejection_empty_search_and_toggle(self):
+        args = {
+            "search_type": "web",
+            "query": "pathlib",
+            "allowed_domains": ["docs.python.org"],
+            "blocked_domains": ["example.com"],
+            "recency_days": 7,
+        }
+        error = await self.search(
+            "只查 docs.python.org，排除 example.com，最近 7 天",
+            args,
+            httpx.Response(422),
+            source="local",
+        )
+        self.assertEqual(
+            error, provider_module.messages.text("search.scope_rejected", status=422)
+        )
+        self.assertEqual(len(self.requests), 3)
+        body = json.loads(self.requests[1][1].content)
+        self.assertEqual(
+            body["commands"],
+            {
+                "search_query": [
+                    {"q": "pathlib", "recency": 7, "domains": ["docs.python.org"]}
+                ]
+            },
+        )
+        self.assertEqual(
+            body["settings"]["filters"],
+            {
+                "allowed_domains": ["docs.python.org"],
+                "blocked_domains": ["example.com"],
+            },
+        )
+        before = len(self.requests)
+        runner = await self.runner(
+            "查一下大稻埕码头怎么去，给我来源",
+            contexts=[m.model_dump(exclude_none=True) for m in self.context.messages],
+        )
+        async for _ in runner.step():
+            pass
+        self.assertTrue(runner.done())
+        [(_, req)] = self.requests[before:]
+        self.assertEqual(json.loads(req.content)["tools"], [WEB_SEARCH_TOOL])
+
+        result = await self.search(
+            "Find photos of the night sky",
+            {"query": "night", "search_type": "image"},
+            httpx.Response(200, json={"results": [], "output": ""}),
+            source="local",
+        )
+        self.assertEqual(result, provider_module.messages.text("search.empty"))
+        body = json.loads(self.requests[-2][1].content)
+        self.assertEqual(body["commands"], {"image_query": [{"q": "night"}]})
+        self.assertNotIn("filters", body["settings"])
+
+        self.enabled.return_value = False
+        runner = await self.runner("只查 docs.python.org 找 pathlib")
+        async for _ in runner.step():
+            pass
+        self.assertNotIn("tools", json.loads(self.requests[-1][1].content))
+
+    async def test_scoped_web_reference_opens_upstream_result_once(self):
+        page = "https://docs.python.org/3/library/pathlib.html"
+        unused = "https://docs.python.org/3/library/os.html"
+        data = {
+            "output": ("-" * 80 + "\n").join(
+                (
+                    "Path objects (https://docs.python.org/)\nciteturn0search0 [wordlim: 200] Path classes.",
+                    f"os ({unused})\nciteturn0search1 OS functions.",
+                )
+            ),
+            "results": [{"ref_id": "turn0search0", "url": page, "title": "pathlib"}],
+        }
+        result = await self.search(
+            "Only search docs.python.org for pathlib",
+            {
+                "query": "pathlib",
+                "search_type": "web",
+                "allowed_domains": ["docs.python.org"],
+            },
+            httpx.Response(200, json=data),
+            source="local",
+        )
+        hit, _ = json.loads(result)
+        link = f"[〔1〕]({page})"
+        self.assertEqual(
+            hit,
+            {
+                "title": "pathlib",
+                "snippet": "Path classes.",
+                "source_url": page,
+                "reference": link,
+            },
+        )
+        bot = provider_module.bot_citations.current_turn(self.event)
+        self.assertEqual(bot.render(link, {}, {}, None, final_answer=True), link)
+        descriptive = f"[Path documentation]({page})"
+        self.assertEqual(
+            bot.render(descriptive, {}, {}, None, final_answer=True), descriptive
+        )
+
+        text = f"Documentation ([docs.python.org]({page}))"
+        annotated = runtime.chatui_citations.CitationText(
+            text, {(len(text), page): None}
+        )
+        self.assertEqual(
+            bot.render(
+                text, {(0, 0): annotated}, {page: "pathlib"}, None, final_answer=True
+            ),
+            f"Documentation {link}",
+        )
+
+        self.event.get_platform_name.return_value = "plain"
+        rendered = bot.render("Path 〔1〕", {}, {}, None, final_answer=True)
+        self.assertIn(page, rendered)
+        self.assertNotIn(unused, rendered)
+
+        bridge = runtime.chatui_citations
+        service = mock.Mock(save_bot_message=mock.AsyncMock())
+        run = SimpleNamespace(refs={}, message_parts=[])
+        chat = bridge._CitationRun(service, run)
+        first = chat.source_index(page, "pathlib", candidate=True)
+        chat.source_index(unused, "os", candidate=True)
+        run.message_parts = [{"type": "plain", "text": f"Path <ref>{first}</ref>"}]
+        chat.refresh()
+        self.assertEqual([r["url"] for r in run.refs["used"]], [page])
+        await chat.save_bot_message("session", run.message_parts, None, {})
+        saved = service.save_bot_message.await_args.args[3]
+        self.assertEqual([r["url"] for r in saved["used"]], [page])
 
 
 class WebSearchConfigIntegrationTests(unittest.IsolatedAsyncioTestCase):

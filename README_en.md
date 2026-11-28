@@ -123,6 +123,12 @@ Turn on **Native web search** under **Plugin Views → providers** (off by defau
 - **In ChatUI**: Expand a search card in the run history to see its queries. Click an inline source card at the position cited by OpenAI, or open **Sources** below the reply to see all cited pages.
 - **In bot replies**: Cited sentences are marked with a bracketed number (reused for the same URL throughout the turn). Depending on the platform adapter, readers can click the number inline, use source buttons below the reply, or read the titles and full URLs listed at the end.
 
+Use natural language to find existing images or narrow a single search.
+
+- “Find a few night photos of Dadaocheng in Taipei.” The reply includes image titles, original image links and source pages when available. “Draw Dadaocheng at night” still uses GPT Image generation.
+- “Only search docs.python.org for the official pathlib documentation.”
+- “Find Python updates from the last 7 days and exclude example.com.”
+
 ## Commands and reasoning effort
 
 `/openai_login` and `/effort` require administrator permissions. Chat replies follow AstrBot's system language by default (falling back to Chinese on older AstrBot versions), or can be set manually via `chat_language` in plugin settings (Chinese, English, Russian, or Japanese).

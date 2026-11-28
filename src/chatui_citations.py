@@ -20,6 +20,51 @@ from urllib.parse import urlsplit
 from astrbot.api import logger
 
 
+def compact_citation(url: str, cards: str) -> Callable[[str], str]:
+    """Remove an adjacent redundant URL label while keeping the native citation."""
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return lambda text: text
+    if not host:
+        return lambda text: text
+    label = re.escape(host.removeprefix("www."))
+    if host.startswith("www."):
+        label = rf"(?:www\.)?{label}"
+    target = re.escape(url)
+    # Bare URLs need their own boundaries: a URL may be part of another
+    # destination, and a descriptive Markdown link ends in its URL too.
+    bare = rf"(?<![^\s(（>])(?<!\]\(){target}(?=$|[\s)）。，！？]|{cards})"
+    link = rf"(?:\[(?:(?i:{label})|{target})\]\((?:{target}|<{target}>)\)|<{target}>|{bare})"
+    wrapped = rf"(?<![!\\\]])(?:\([ \t]*{link}[ \t]*\)|（[ \t]*{link}[ \t]*）|{link})"
+    # The annotation may end on either side of the closing parenthesis.
+    duplicate = re.compile(
+        rf"(?<![!\\\]])(?P<opening>[(（])?"
+        rf"(?:{wrapped}[ \t]*(?P<after>{cards})|(?P<before>{cards})[ \t]*{wrapped})"
+        rf"(?P<closing>[)）])?"
+    )
+
+    def keep_cards(match: re.Match) -> str:
+        opening = match["opening"] or ""
+        closing = match["closing"] or ""
+        tags = match["after"] or match["before"]
+        if opening + closing in ("()", "（）"):
+            return tags
+        return opening + tags + closing
+
+    return lambda text: duplicate.sub(keep_cards, text)
+
+
+def cites_url(body: str, url: str) -> bool:
+    return (
+        re.search(
+            rf"(?:^|[\s(<（]){re.escape(url)}(?=$|[\s)>）|。，！？]|[.,;!?](?:\s|$))",
+            body,
+        )
+        is not None
+    )
+
+
 def _display_parts(parts: list[dict], refs: Iterable[dict]) -> list[dict]:
     """Hide a URL-only link when its adjacent native card opens the same URL."""
     rendered = list(parts)
@@ -30,44 +75,13 @@ def _display_parts(parts: list[dict], refs: Iterable[dict]) -> list[dict]:
         url = ref.get("url")
         if not isinstance(url, str):
             continue
-        try:
-            host = urlsplit(url).hostname
-        except ValueError:
-            continue
-        if not host:
-            continue
-        label = re.escape(host.removeprefix("www."))
-        if host.startswith("www."):
-            label = rf"(?:www\.)?{label}"
-        target = re.escape(url)
-        # Bare URLs need their own boundaries: a URL may be part of another
-        # destination, and a descriptive Markdown link ends in its URL too.
-        bare = rf"(?<![^\s(（>])(?<!\]\(){target}(?=$|[\s)）。，！？]|<ref>)"
-        link = rf"(?:\[(?:(?i:{label})|{target})\]\((?:{target}|<{target}>)\)|<{target}>|{bare})"
-        wrapped = (
-            rf"(?<![!\\\]])(?:\([ \t]*{link}[ \t]*\)|（[ \t]*{link}[ \t]*）|{link})"
-        )
         other = r"<ref>codex-[0-9]+</ref>"
         cards = rf"(?:{other}[ \t]*)*<ref>{index}</ref>(?:[ \t]*{other})*"
-        # The annotation may end on either side of the closing parenthesis.
-        duplicate = re.compile(
-            rf"(?<![!\\\]])(?P<opening>[(（])?"
-            rf"(?:{wrapped}[ \t]*(?P<after>{cards})|(?P<before>{cards})[ \t]*{wrapped})"
-            rf"(?P<closing>[)）])?"
-        )
-
-        def keep_cards(match: re.Match) -> str:
-            opening = match["opening"] or ""
-            closing = match["closing"] or ""
-            tags = match["after"] or match["before"]
-            if opening + closing in ("()", "（）"):
-                return tags
-            return opening + tags + closing
-
+        compact_text = compact_citation(url, cards)
         for i, part in enumerate(rendered):
             if part.get("type") == "plain":
                 text = part["text"]
-                compact = duplicate.sub(keep_cards, text)
+                compact = compact_text(text)
                 if compact != text:
                     rendered[i] = {**part, "text": compact}
     return rendered
@@ -148,6 +162,8 @@ class _CitationRun:
     service: Any
     run: Any
     sources: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    candidates: set[str] = field(default_factory=set)
 
     responses: list[tuple[int, dict[tuple[int, int], CitationText]]] = field(
         default_factory=list
@@ -234,6 +250,10 @@ class _CitationRun:
             if raw is not shown
         )
         changed = marks != self.visible_marks or hidden != self.hidden_chars
+        if self.candidates:
+            refs = self.merge_refs(self.run.refs, parts)
+            changed |= refs != self.run.refs
+            self.run.refs = refs
         self.hidden_chars = hidden
         self.visible_marks = marks
         self.sync_image_indicator()
@@ -301,19 +321,37 @@ class _CitationRun:
         self, webchat_conv_id, message_parts, agent_stats, refs, *args, **kwargs
     ):
         if self.sources:
-            refs = self.merge_refs(refs)
-            self.run.refs = refs
             message_parts, _ = self.render(message_parts)
+            refs = self.merge_refs(refs, message_parts)
+            self.run.refs = refs
         return await self.service.save_bot_message(
             webchat_conv_id, message_parts, agent_stats, refs, *args, **kwargs
         )
 
-    def merge_refs(self, refs: dict) -> dict:
+    def source_index(self, url: str, title: str, *, candidate: bool = False) -> str:
+        if candidate and url not in self.sources:
+            self.candidates.add(url)
+        elif not candidate:
+            self.candidates.discard(url)
+        source = self.sources.setdefault(
+            url, {"index": f"codex-{len(self.sources) + 1}", "url": url, "title": title}
+        )
+        return source["index"]
+
+    def merge_refs(self, refs: dict, parts: list[dict]) -> dict:
         used = refs.get("used", [])
         native_indices = {source["index"] for source in self.sources.values()}
         # Keep original tool indices, even when a native citation has the same URL.
         tools = [ref for ref in used if ref.get("index") not in native_indices]
-        return {**refs, "used": [*tools, *self.sources.values()]}
+        body = "".join(p["text"] for p in parts if p["type"] == "plain")
+        cited = [
+            source
+            for url, source in self.sources.items()
+            if url not in self.candidates
+            or f"<ref>{source['index']}</ref>" in body
+            or cites_url(body, url)
+        ]
+        return {**refs, "used": [*tools, *cited]}
 
 
 _producer: ContextVar[_CitationRun | None] = ContextVar(
@@ -380,20 +418,15 @@ def publish(
         return
     changed = False
     for url, title, end in citations:
-        if url not in state.sources:
-            state.sources[url] = {
-                "index": f"codex-{len(state.sources) + 1}",
-                "url": url,
-                "title": title,
-            }
-            changed = True
+        changed |= url not in state.sources
+        index = state.source_index(url, title)
         if end is not None:
-            key = (end, state.sources[url]["index"])
+            key = (end, index)
             if key not in content.marks:
                 content.marks[key] = None
                 changed = True
     if changed:
-        state.run.refs = state.merge_refs(state.run.refs)
+        state.run.refs = state.merge_refs(state.run.refs, state.run.message_parts)
         state.refresh()
         state.publish_snapshot()
 

@@ -22,8 +22,8 @@ from astrbot.core.utils.media_utils import resolve_image_ref_to_base64_data
 from PIL import Image
 from sqlalchemy import func, select, tuple_
 
-from . import chatui_citations, oauth, runtime
-from .credential_store import CredentialSnapshot, jwt_claims
+from . import chatui_citations, oauth
+from .credential_store import CredentialSnapshot, CredentialSourceError, jwt_claims
 
 if TYPE_CHECKING:
     from .provider import ProviderOpenAICodex
@@ -179,17 +179,6 @@ async def generate(
     *,
     reference_image: str | None = None,
 ) -> bytes:
-    coordinator = runtime.get_coordinator()
-
-    def validate_account(snapshot: CredentialSnapshot) -> None:
-        if account_identity(snapshot) != account.identity:
-            raise ImageError("image.account_changed")
-
-    def current() -> CredentialSnapshot:
-        snapshot = coordinator.ensure_inference_available(account.source_id)
-        validate_account(snapshot)
-        return snapshot
-
     payload = {
         "model": IMAGE_MODEL,
         "prompt": prompt,
@@ -203,76 +192,40 @@ async def generate(
         payload["images"] = [{"image_url": reference_image}]
     turn_id = str(uuid4())
     try:
-        for refresh in (False, True):
-            current()
-            snapshot = await coordinator.get_snapshot(
-                account.source_id,
-                force_refresh=refresh,
-                validate_snapshot=validate_account,
-            )
-            validate_account(snapshot)
-            async with provider.source_transport(snapshot) as (
-                transport,
-                headers,
-            ):
-                if current().access_token != snapshot.access_token:
-                    raise ImageError("image.account_changed")
-                headers = {
-                    name: value
-                    for name, value in headers.items()
-                    if name.lower()
-                    not in {
-                        "accept",
-                        "authorization",
-                        "content-type",
-                        "x-codex-imagegen-request-id",
-                        "x-codex-image-turn-id",
-                    }
-                }
-                headers.update(
-                    {
-                        "Accept": "application/json",
-                        "Authorization": f"Bearer {snapshot.access_token}",
-                        "x-codex-imagegen-request-id": str(uuid4()),
-                        "x-codex-image-turn-id": turn_id,
-                    }
+        async with provider.post_for_chat_account(
+            account,
+            f"images/{endpoint}",
+            payload,
+            timeout=MAX_TIMEOUT_SECONDS,
+            extra_headers=lambda: {
+                "x-codex-image-turn-id": turn_id,
+                "x-codex-imagegen-request-id": str(uuid4()),
+            },
+        ) as response:
+            if response.status_code == 403:
+                logger.warning("Codex image request rejected: status=403")
+                raise ImageError("image.forbidden")
+            if response.status_code == 429:
+                raise ImageError(await _rate_limit_message(response))
+            if not response.is_success:
+                logger.warning(
+                    "Codex image request failed: status=%s",
+                    response.status_code,
                 )
-                async with transport.stream(
-                    "POST",
-                    f"{oauth.CODEX_BASE}/images/{endpoint}",
-                    json=payload,
-                    headers=headers,
-                    follow_redirects=False,
-                    timeout=MAX_TIMEOUT_SECONDS,
-                ) as response:
-                    if response.status_code == 401 and not refresh:
-                        continue
-                    if response.status_code == 401:
-                        coordinator.mark_reauthentication(snapshot)
-                        raise ImageError("usage.reauth_required")
-                    if response.status_code == 403:
-                        logger.warning("Codex image request rejected: status=403")
-                        raise ImageError("image.forbidden")
-                    if response.status_code == 429:
-                        raise ImageError(await _rate_limit_message(response))
-                    if not response.is_success:
-                        logger.warning(
-                            "Codex image request failed: status=%s",
-                            response.status_code,
-                        )
-                        raise ImageError("image.failed")
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
-                            raise ImageError("image.failed")
-                        body.extend(chunk)
-                    return await asyncio.to_thread(_decode_image, body)
+                raise ImageError("image.failed")
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
+                    raise ImageError("image.failed")
+                body.extend(chunk)
+            return await asyncio.to_thread(_decode_image, body)
+    except CredentialSourceError as exc:
+        raise ImageError("image.account_changed") from exc
     except httpx.TimeoutException as exc:
         raise ImageError("image.timeout") from exc
     except httpx.HTTPError as exc:
         logger.warning("Codex image request failed: %s", oauth.safe_error_summary(exc))
         raise ImageError("image.failed") from exc
-    raise ImageError("image.failed")
 
 
 async def _rate_limit_message(response: httpx.Response) -> str:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from astrbot.api.event import (
 from astrbot.core.message import components as Comp
 
 from . import messages
+from .chatui_citations import cites_url, compact_citation
 
 if TYPE_CHECKING:
     from .chatui_citations import CitationText
@@ -56,6 +58,12 @@ def _link(platform: str, label: str, url: str) -> str:
         .replace("<", "%3C")
     )
     return f"[{label}]({dest})"
+
+
+def result_link(platform: str, label: str, url: str) -> str:
+    if platform == "webchat" or platform in _LINK_PLATFORMS:
+        return _link(platform, label, url)
+    return f"{label} {url}"
 
 
 def _queue_line_sources(event, body: str, card: MessageChain, overview: str) -> None:
@@ -111,8 +119,19 @@ def _queue_line_sources(event, body: str, card: MessageChain, overview: str) -> 
 class BotCitations:
     event: AstrMessageEvent
     sources: dict[str, tuple[int, str]] = field(default_factory=dict)
+    candidates: set[str] = field(default_factory=set)
     pending_card: tuple[str, MessageChain, str] | None = None
     delivery_result: MessageEventResult | None = None
+
+    def source_number(self, url: str, title: str) -> int:
+        return self.sources.setdefault(url, (len(self.sources) + 1, title))[0]
+
+    def search_reference(self, url: str, title: str) -> str:
+        if url not in self.sources:
+            self.candidates.add(url)
+        label = f"〔{self.source_number(url, title)}〕"
+        platform = self.event.get_platform_name()
+        return _link(platform, label, url) if platform in _LINK_PLATFORMS else label
 
     def render(
         self,
@@ -136,9 +155,7 @@ class BotCitations:
             for part in ordered_parts:
                 cursor = 0
                 for end, url in part.positioned_marks():
-                    index, _ = self.sources.setdefault(
-                        url, (len(self.sources) + 1, citations[url])
-                    )
+                    index = self.source_number(url, citations[url])
                     number = f"〔{index}〕"
                     rendered.append(part.text[cursor:end])
                     rendered.append(_link(platform, number, url) if inline else number)
@@ -146,15 +163,33 @@ class BotCitations:
                     cursor = end
                 rendered.append(part.text[cursor:])
             body = "".join(rendered)
+            if inline:
+                for url in linked:
+                    number = self.sources[url][0]
+                    marker = _link(platform, f"〔{number}〕", url)
+                    body = compact_citation(url, re.escape(marker))(body)
         for url, title in citations.items():
-            self.sources.setdefault(url, (len(self.sources) + 1, title))
+            self.candidates.discard(url)
+            self.source_number(url, title)
         if not final_answer:
             return body
 
         heading = messages.text("search.sources", lang=language)
         lines = []
-        for url, (number, title) in self.sources.items():
-            if inline and url in linked:
+        cited = {
+            url: ref
+            for url, ref in self.sources.items()
+            if url not in self.candidates
+            or f"〔{ref[0]}〕" in body
+            or cites_url(body, url)
+        }
+        for url, (number, title) in cited.items():
+            if inline and (
+                url in linked
+                or _link(platform, f"〔{number}〕", url) in body
+                or f"]({url})" in body
+                or (platform == "slack" and f"<{url}|" in body)
+            ):
                 continue
             label = title if title == url else f"{title} {url}"
             lines.append(f"〔{number}〕 {label}")
@@ -173,7 +208,7 @@ class BotCitations:
                     label=f"〔{number}〕 {title}",
                     action=Comp.Button.UrlAction(url=url),
                 )
-                for url, (number, title) in self.sources.items()
+                for url, (number, title) in cited.items()
             ]
             card = MessageChain(
                 chain=[Comp.ActionRow(buttons=buttons, fallback_text=heading)]
@@ -194,7 +229,10 @@ def for_request(tools) -> BotCitations | None:
         return None
     if not any(
         isinstance(tool, dict)
-        and tool.get("type") in {"web_search", "web_search_preview"}
+        and (
+            tool.get("type") in {"web_search", "web_search_preview"}
+            or tool.get("name") == "codex_search"
+        )
         for tool in tools or []
     ):
         return None
@@ -205,8 +243,8 @@ def for_request(tools) -> BotCitations | None:
     return state
 
 
-def current_turn() -> BotCitations | None:
-    event = event_context.get()
+def current_turn(event: AstrMessageEvent | None = None) -> BotCitations | None:
+    event = event if event is not None else event_context.get()
     return event.get_extra(_TURN_KEY) if event is not None else None
 
 

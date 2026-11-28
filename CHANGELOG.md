@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### 新增
+
+- 开启原生网络搜索后，可查找已有图片并打开原图及来源页，也可为单次搜索指定允许域名、排除域名和最近天数。
+
+### Added
+
+- Native web search can find existing images with links to originals and source pages. Each search can include or exclude domains and limit results to the last N days.
+
 ## [v2.8.0] - 2026-11-28
 
 ### 新增

@@ -1,0 +1,315 @@
+"""Codex /alpha/search for existing images and explicitly scoped web queries."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from contextvars import ContextVar
+from importlib.util import find_spec
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import httpx
+from astrbot.api.event import MessageChain
+from astrbot.core.agent.tool import FunctionTool
+
+if find_spec("astrbot.core.astr_agent_runtime") is not None:
+    from astrbot.core.astr_agent_runtime.tools.web_search_tools import (
+        WEB_SEARCH_TOOL_NAMES,
+    )
+else:
+    from astrbot.core.tools.web_search_tools import WEB_SEARCH_TOOL_NAMES
+
+from . import bot_citations, chatui_citations, image_generation, messages, runtime
+from .credential_store import CredentialError
+
+TOOL_NAME = "codex_search"
+_RESULT_LIMIT = 6
+
+
+# Inspect only this request's user text. The model supplies the actual query and filters.
+_IMAGE_LOOKUP = re.compile(
+    r"(?:搜[索尋寻]?|找|查找|看看|给我看|給我看)[^。！？!?\n]*(?:照片|相片|图片|圖片|图像|圖像)|搜[图圖]|(?:图片|圖片|画像|image)\s*(?:搜索|搜尋|検索|search)"
+    r"|\b(?:find|search|look up|show|fetch)\b[^.!?\n]*\b(?:photos?|pictures?|images?|photographs?)\b"
+    r"|(?:写真|画像)[^。\n]*(?:探し|検索|見せ)|(?:найди|покажи|поищи)[^.!?\n]*(?:фото|снимк|изображени)",
+    re.IGNORECASE,
+)
+_DOMAIN = r"(?:[a-z0-9-]+\.)+[a-z]{2,}"
+_DOMAIN_LIMIT = re.compile(
+    rf"(?:\bsite:\s*|(?:只|[仅僅])(?:查[詢询]?|搜[索尋寻]?|使用|看|用|在|限)|限定|限[於于]|排除|不包括|不要搜"
+    rf"|\b(?:only\s+(?:(?:search|use|from|on|in)\s+)?|exclud(?:e|ing)\s+|(?:limit(?:ed)?|restrict(?:ed)?)\s+to\s+)"
+    rf"|только\s+(?:на\s+)?|исключ\w*\s+)(?:域名|网站|網站)?[为為]?\s*[:：]?\s*(?:https?://)?{_DOMAIN}"
+    rf"|{_DOMAIN}\s*(?:のみ|だけ|を除外|に限定|以外|only\b)"
+    rf"|(?:\bsearch\s+|在\s*)(?:https?://)?{_DOMAIN}\s*(?:\sfor\b|上?搜|上?查)",
+    re.IGNORECASE,
+)
+_RECENCY = re.compile(
+    r"(?:最近|近|过去|過去|直近)\s*[0-9一二两兩三四五六七八九十百]+\s*(?:天|日)"
+    r"|[0-9一二两兩三四五六七八九十百]+\s*(?:天[内內]|日以内)"
+    r"|\b(?:last|past|previous)\s+(?:\d+|one|two|three|seven|thirty)\s+days?\b"
+    r"|(?:последни[ех]|за)\s+\d+\s+(?:дн|ден)",
+    re.IGNORECASE,
+)
+
+
+def needs_scoped_search(prompt: str) -> bool:
+    return any(
+        pattern.search(prompt) for pattern in (_IMAGE_LOOKUP, _DOMAIN_LIMIT, _RECENCY)
+    )
+
+
+# One instance belongs to one runner. A forced final response can clear its ToolSet.
+current_search: ContextVar[ScopedSearchTool | None] = ContextVar(
+    "codex_scoped_search", default=None
+)
+
+
+def request_tools(tools: list[dict]) -> list[dict]:
+    hosted = {"web_search", "web_search_preview"}
+    search = current_search.get()
+    if search is not None or any(tool.get("name") == TOOL_NAME for tool in tools):
+        return [
+            tool
+            for tool in tools
+            if tool["type"] not in hosted
+            and tool.get("name") not in WEB_SEARCH_TOOL_NAMES
+            and not (
+                search is not None and search.called and tool.get("name") == TOOL_NAME
+            )
+        ]
+    if any(tool["type"] in hosted for tool in tools):
+        return tools
+    return [*tools, {"type": "web_search", "external_web_access": True}]
+
+
+def _domains(values: list[str]) -> list[str]:
+    if not isinstance(values, list) or len(values) > 20:
+        raise ValueError("At most 20 domains are supported")
+    hosts = []
+    for value in values:
+        site = value.strip()
+        if "://" in site:
+            site = urlsplit(site).netloc
+        host = site.lower().removeprefix("www.").partition("/")[0]
+        if not host or any(c.isspace() or c in "\"'" for c in host):
+            raise ValueError("Invalid search domain")
+        hosts.append(host)
+    return hosts
+
+
+def _request_body(
+    model: str,
+    query: str,
+    images: bool,
+    allowed_domains: list[str] | None,
+    blocked_domains: list[str] | None,
+    recency_days: int | None,
+) -> dict:
+    item = {"q": query}
+    settings = {"allowed_callers": ["direct"], "external_web_access": True}
+    filters = {}
+    if allowed_domains:
+        item["domains"] = filters["allowed_domains"] = _domains(allowed_domains)
+    if blocked_domains:
+        filters["blocked_domains"] = _domains(blocked_domains)
+    if filters:
+        settings["filters"] = filters
+    if recency_days is not None:
+        if type(recency_days) is not int or not 1 <= recency_days <= 3650:
+            raise ValueError("Recency must be between 1 and 3650 days")
+        item["recency"] = recency_days
+    if images:
+        settings["image_settings"] = {"max_results": _RESULT_LIMIT, "caption": True}
+    return {
+        "id": str(uuid4()),
+        "model": model,
+        "commands": {"image_query" if images else "search_query": [item]},
+        "settings": settings,
+        "max_output_tokens": 10000,
+    }
+
+
+def _results(reply: dict, images: bool) -> list[dict]:
+    by_ref = {
+        r["ref_id"]: r
+        for r in reply.get("results", [])
+        if r.get("ref_id") and r.get("url")
+    }
+    hits = []
+    # The 80-dash separator can immediately follow the previous caption.
+    for block in re.split(r"(?<!-)-{80}\n", reply["output"]):
+        heading, _, rest = block.strip().partition("\n")
+        title, sep, url = heading.rpartition(" (")
+        if not sep or not url.endswith(")"):
+            title, url = heading, ""
+        else:
+            url = url[:-1]
+        mark = re.search(r"\ue202([^\ue201]+)\ue201", rest)
+        result = by_ref.get(mark[1], {}) if mark else {}
+        if mark:
+            rest = rest[mark.end() :]
+        body = re.sub(r"^\[wordlim:[^\]]*\]\s*", "", rest.strip())
+        title = re.sub(
+            r"\ue200cite\ue202([^\ue201]*)\ue201", r"\1", result.get("title") or title
+        )
+        url = result.get("url") or url
+        hit = {"title": title} if title else {}
+        if url.startswith(("https://", "http://")):
+            hit["source_url"] = url
+        if images:
+            prefix = "Image URL:"
+            if not body.startswith(prefix):
+                continue
+            original = body[len(prefix) :].partition("# ")[0].strip()
+            if not original.startswith(("https://", "http://")):
+                continue
+            hit["image_url"] = original
+        elif "source_url" in hit:
+            hit["snippet"] = (body or result.get("snippet", ""))[:1500]
+        else:
+            continue
+        hits.append(hit)
+        if len(hits) == _RESULT_LIMIT:
+            break
+    return hits
+
+
+class ScopedSearchTool(FunctionTool):
+    called = False
+
+    def __init__(self):
+        domains = {"type": "array", "maxItems": 20, "items": {"type": "string"}}
+        super().__init__(
+            name=TOOL_NAME,
+            description=(
+                "Search the web for information or existing images. Use search_type=image "
+                "for photos and web for pages. Put domain and time restrictions from the "
+                "current request in allowed_domains, blocked_domains and recency_days. "
+                "Keep site operators and freshness restrictions out of query. "
+                "Answer from the returned results. Generate an image only if the user asks to draw one. "
+                "Report empty results or errors without broadening the search. "
+                "For web pages, cite the supplied reference verbatim or link to source_url "
+                "when no reference is supplied."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "search_type": {"type": "string", "enum": ["web", "image"]},
+                    "allowed_domains": {
+                        **domains,
+                        "description": "Only search these hostnames.",
+                    },
+                    "blocked_domains": {
+                        **domains,
+                        "description": "Exclude these hostnames.",
+                    },
+                    "recency_days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "description": "Limit results to the last N days.",
+                    },
+                },
+                "required": ["query", "search_type"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def call(
+        self,
+        context,
+        *,
+        query: str,
+        search_type: str,
+        allowed_domains: list[str] | None = None,
+        blocked_domains: list[str] | None = None,
+        recency_days: int | None = None,
+    ) -> str:
+        from .provider import ProviderOpenAICodex, _localize_provider_error
+
+        self.called = True
+        event = context.context.event
+        host = context.context.context
+        lang = await messages.resolve_language(host, event.unified_msg_origin)
+        invocation = image_generation.tool_invocation.get()
+        if not runtime.native_web_search_enabled():
+            return messages.text("search.disabled", lang=lang)
+        if invocation is None:
+            return messages.text("provider.source_error", lang=lang)
+        account = invocation.account
+        provider = host.get_provider_by_id(account.provider_id)
+        if not isinstance(provider, ProviderOpenAICodex):
+            return messages.text("provider.source_error", lang=lang)
+        images = search_type == "image"
+        scoped = bool(allowed_domains or blocked_domains or recency_days is not None)
+        if search_type not in ("web", "image") or (not images and not scoped):
+            return messages.text("search.invalid_scope", lang=lang)
+
+        try:
+            body = _request_body(
+                provider.get_model(),
+                query,
+                images,
+                allowed_domains,
+                blocked_domains,
+                recency_days,
+            )
+        except ValueError:
+            return messages.text("search.invalid_scope", lang=lang)
+        timeout = image_generation.timeout_for_session(
+            host.get_config(umo=event.unified_msg_origin),
+            runner_timeout=invocation.runner_timeout,
+        )
+        try:
+            async with (
+                asyncio.timeout(timeout),
+                provider.post_for_chat_account(
+                    account, "alpha/search", body, timeout=timeout
+                ) as response,
+            ):
+                if not response.is_success:
+                    key = (
+                        "search.scope_rejected"
+                        if scoped and response.status_code in (400, 422)
+                        else "search.rejected"
+                    )
+                    return messages.text(key, lang=lang, status=response.status_code)
+                await response.aread()
+                hits = _results(response.json(), images)
+        except CredentialError as exc:
+            return _localize_provider_error(exc, lang=lang)
+        except (TimeoutError, httpx.TimeoutException):
+            return messages.text("search.timeout", lang=lang)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return messages.text("search.failed", lang=lang)
+
+        if not hits:
+            return messages.text("search.empty", lang=lang)
+        if not getattr(context.context, "send_to_user", True):
+            return json.dumps(hits, ensure_ascii=False)
+        if images:
+            platform = event.get_platform_name()
+            rows = []
+            for hit in hits:
+                links = [
+                    bot_citations.result_link(
+                        platform, messages.text(f"search.{key}", lang=lang), hit[key]
+                    )
+                    for key in ("image_url", "source_url")
+                    if key in hit
+                ]
+                rows.append("\n".join(filter(None, [hit.get("title"), *links])))
+            await event.send(MessageChain().message("\n\n".join(rows)))
+            return messages.text("search.images_sent", lang=lang)
+        chat = chatui_citations.active_chat_run(event)
+        bot = bot_citations.current_turn(event)
+        for hit in hits:
+            url = hit["source_url"]
+            if chat:
+                index = chat.source_index(url, hit.get("title") or url, candidate=True)
+                hit["reference"] = f"<ref>{index}</ref>"
+            elif bot:
+                hit["reference"] = bot.search_reference(url, hit.get("title") or url)
+        return json.dumps(hits, ensure_ascii=False)

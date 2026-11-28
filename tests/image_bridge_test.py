@@ -397,6 +397,8 @@ class InstallationTests(unittest.TestCase):
             (ToolLoopAgentRunner, name)
             for name in (
                 "reset",
+                "step",
+                "_func_tool_for_provider",
                 "_sanitize_contexts_for_provider",
                 "_handle_function_tools",
                 "_resolve_tool_exec",
