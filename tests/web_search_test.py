@@ -1199,6 +1199,49 @@ class ScopedSearchTests(RoutingFixture):
             pass
         self.assertNotIn("tools", json.loads(self.requests[-1][1].content))
 
+    async def test_recency_checks_publication_before_limiting_and_citing_results(self):
+        labels = [
+            "Published: 8 months ago; Crawled: today;",
+            "Crawled: today; Published: yesterday;",
+            "Published: 7 days ago;",
+            "Published: last week;",
+            "No publication date.",
+            "Published: 5.0 years ago;",
+            "Published: 6 days ago; Crawled: today;",
+            "Published: yesterday;",
+        ]
+        output = ("-" * 80 + "\n").join(
+            f"News {i} (https://news.example/{i})\n"
+            f"citeturn0search{i} [wordlim: 200] {label} Announcement.\n"
+            for i, label in enumerate(labels)
+        )
+        result = await self.search(
+            "找最近 7 天的更新",
+            {"query": "updates", "search_type": "web", "recency_days": 7},
+            httpx.Response(200, json={"output": output, "results": []}),
+            source="local",
+        )
+        self.assertEqual(
+            [(h["source_url"], h["published"]) for h in json.loads(result)],
+            [
+                ("https://news.example/6", "6 days ago"),
+                ("https://news.example/7", "yesterday"),
+            ],
+        )
+
+    async def test_undated_image_does_not_satisfy_recency(self):
+        output = "Quay (https://photos.example/quay)\nciteturn0image0 \nImage URL: https://cdn.example/quay.jpg# Quay"
+        result = await self.search(
+            "找最近 7 天的码头照片",
+            {"query": "quay", "search_type": "image", "recency_days": 7},
+            httpx.Response(200, json={"output": output, "results": []}),
+            source="local",
+        )
+        self.assertEqual(
+            result, provider_module.messages.text("search.no_verified_recent", days=7)
+        )
+        self.event.send.assert_not_awaited()
+
     async def test_scoped_web_reference_opens_upstream_result_once(self):
         page = "https://docs.python.org/3/library/pathlib.html"
         unused = "https://docs.python.org/3/library/os.html"

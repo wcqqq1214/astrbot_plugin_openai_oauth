@@ -130,7 +130,39 @@ def _request_body(
     }
 
 
-def _results(reply: dict, images: bool) -> list[dict]:
+def _published_within(label: str, days: int) -> bool:
+    # Codex gives rounded ages. Accept only buckets entirely within the window.
+    named = {
+        "today": 1,
+        "yesterday": 2,
+        "last week": 14,
+        "last month": 62,
+        "last year": 732,
+    }
+    if label in named:
+        return named[label] <= days
+    age = re.fullmatch(
+        r"(\d+)(?:\.(\d+))? (second|minute|hour|day|week|month|year)s? ago", label
+    )
+    if not age:
+        return False
+    whole, fraction, unit = age.groups()
+    scale = 10 ** len(fraction or "")
+    upper = int(whole + (fraction or "")) + 1
+    # Use the longest calendar month/year for coarse labels.
+    seconds = {
+        "second": 1,
+        "minute": 60,
+        "hour": 3600,
+        "day": 86400,
+        "week": 7 * 86400,
+        "month": 31 * 86400,
+        "year": 366 * 86400,
+    }
+    return upper * seconds[unit] <= days * 86400 * scale
+
+
+def _results(reply: dict, images: bool, recency_days: int | None = None) -> list[dict]:
     by_ref = {
         r["ref_id"]: r
         for r in reply.get("results", [])
@@ -157,6 +189,13 @@ def _results(reply: dict, images: bool) -> list[dict]:
         hit = {"title": title} if title else {}
         if url.startswith(("https://", "http://")):
             hit["source_url"] = url
+        if recency_days is not None:
+            published = re.match(r"Published: ([^;\n]+);\s*", body)
+            if not published or not _published_within(published[1], recency_days):
+                continue
+            hit["published"] = published[1]
+            if images:
+                body = re.sub(r"^Crawled: [^;\n]+;\s*", "", body[published.end() :])
         if images:
             prefix = "Image URL:"
             if not body.startswith(prefix):
@@ -189,6 +228,7 @@ class ScopedSearchTool(FunctionTool):
                 "Keep site operators and freshness restrictions out of query. "
                 "Answer from the returned results. Generate an image only if the user asks to draw one. "
                 "Report empty results or errors without broadening the search. "
+                "Keep relative publication ages relative unless the source supplies a date. "
                 "For web pages, cite the supplied reference verbatim or link to source_url "
                 "when no reference is supplied."
             ),
@@ -277,7 +317,7 @@ class ScopedSearchTool(FunctionTool):
                     )
                     return messages.text(key, lang=lang, status=response.status_code)
                 await response.aread()
-                hits = _results(response.json(), images)
+                hits = _results(response.json(), images, recency_days)
         except CredentialError as exc:
             return _localize_provider_error(exc, lang=lang)
         except (TimeoutError, httpx.TimeoutException):
@@ -286,6 +326,10 @@ class ScopedSearchTool(FunctionTool):
             return messages.text("search.failed", lang=lang)
 
         if not hits:
+            if recency_days is not None:
+                return messages.text(
+                    "search.no_verified_recent", lang=lang, days=recency_days
+                )
             return messages.text("search.empty", lang=lang)
         if not getattr(context.context, "send_to_user", True):
             return json.dumps(hits, ensure_ascii=False)

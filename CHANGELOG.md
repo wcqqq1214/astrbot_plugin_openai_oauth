@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 限定最近天数时，只展示上游发布时间能确认在范围内的结果。只有抓取时间的页面不会被列为近期更新。
 - 仅要求画图时，图片送达后遇到空正文会正常结束。若还要求解释构图，机器人会继续给出文字回复。
 
 ### Added
@@ -16,6 +17,7 @@
 
 ### Fixed
 
+- For searches limited to the last N days, only include results whose reported publication age fits the window. A recent crawl alone no longer qualifies a page.
 - Finish an image-only request when the picture has been delivered and the model returns no text. Continue the reply when the user also asks for a composition explanation.
 
 ## [v2.8.0] - 2026-11-28
