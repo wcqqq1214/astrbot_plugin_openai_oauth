@@ -11,8 +11,11 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
-from astrbot.api.event import MessageChain
+from astrbot.api.event import AstrMessageEvent, MessageChain
 from astrbot.core.agent.tool import FunctionTool
+from astrbot.core.platform import MessageType
+from astrbot.core.platform.sources.kook.kook_event import KookEvent
+from astrbot.core.platform.sources.kook.kook_types import KookApiPaths, KookMessageType
 
 if find_spec("astrbot.core.astr_agent_runtime") is not None:
     from astrbot.core.astr_agent_runtime.tools.web_search_tools import (
@@ -47,7 +50,7 @@ def request_tools(tools: list[dict], *, automatic: bool) -> list[dict]:
             for tool in tools
             if tool["type"] not in hosted
             and tool.get("name") != TOOL_NAME
-            and tool.get("name") not in WEB_SEARCH_TOOL_NAMES
+            and tool.get("name") not in _ALTERNATE_SEARCH_TOOLS
         ]
     if automatic and any(tool.get("name") == TOOL_NAME for tool in tools):
         # Keep specialist tools such as page extraction and finance lookups.
@@ -64,9 +67,11 @@ def routing_instructions(tools: list[dict]) -> str:
     if search is not None and search.called:
         return (
             "This lookup is complete. Reply from its tool result; if empty or unsuccessful, "
-            "say so. If image links were sent, do not list them again. Describe the photos from "
-            "the supplied information if asked, otherwise briefly confirm delivery. Use only returned "
-            "source or image URLs. Only take another action, including generating an image, "
+            "say so. If the tool confirmed delivery, acknowledge only the links listed for each "
+            "photo, including a source page only when that photo has a source_url. For requested "
+            "descriptions, use the supplied captions and refer to the delivered photos by number "
+            "or title without repeating links. Otherwise keep the delivery confirmation brief. "
+            "For web results, cite only returned sources. Only take another action, including generating an image, "
             "if the current user message explicitly requested that additional action."
         )
     if any(tool.get("name") == TOOL_NAME for tool in tools):
@@ -87,7 +92,7 @@ def _domains(values: list[str]) -> list[str]:
         site = value.strip()
         if "://" in site:
             site = urlsplit(site).netloc
-        host = site.lower().removeprefix("www.").partition("/")[0]
+        host = site.lower().partition("/")[0]
         if not host or any(c.isspace() or c in "\"'" for c in host):
             raise ValueError("Invalid search domain")
         hosts.append(host)
@@ -196,10 +201,16 @@ def _results(reply: dict, images: bool, recency_days: int | None = None) -> list
             prefix = "Image URL:"
             if not body.startswith(prefix):
                 continue
-            original = body[len(prefix) :].partition("# ")[0].strip()
-            if not original.startswith(("https://", "http://")):
+            # Keep URL fragments before the caption delimiter, e.g. map.svg#night# Night map.
+            image = re.fullmatch(
+                r"(https?://\S+)(?:#(.*))?", body[len(prefix) :].strip(), re.DOTALL
+            )
+            if not image:
                 continue
+            original, caption = image.groups(default="")
             hit["image_url"] = original
+            if caption := caption.strip():
+                hit["caption"] = caption
         elif "source_url" in hit:
             hit["snippet"] = (body or result.get("snippet", ""))[:1500]
         else:
@@ -208,6 +219,25 @@ def _results(reply: dict, images: bool, recency_days: int | None = None) -> list
         if len(hits) == _RESULT_LIMIT:
             break
     return hits
+
+
+async def _send_kook_image_links(event: KookEvent, text: str) -> bool:
+    # KookEvent.send converts a rejected text message into a separate error message.
+    endpoint = (
+        KookApiPaths.DIRECT_MESSAGE_CREATE
+        if event.astrbot_message_type == MessageType.FRIEND_MESSAGE
+        else KookApiPaths.CHANNEL_MESSAGE_CREATE
+    )
+    payload = {
+        "target_id": event.channel_id,
+        "type": KookMessageType.KMARKDOWN,
+        "content": text,
+    }
+    async with event.client.http_client.post(endpoint, json=payload) as response:
+        if response.status != 200 or (await response.json())["code"] != 0:
+            return False
+    await AstrMessageEvent.send(event, MessageChain().message(text))
+    return True
 
 
 class ScopedSearchTool(FunctionTool):
@@ -352,11 +382,15 @@ class ScopedSearchTool(FunctionTool):
                 ]
                 rows.append("\n".join(filter(None, [hit.get("title"), *links])))
             links_message = "\n\n".join(rows)
-            await event.send(MessageChain().message(links_message))
+            if isinstance(event, KookEvent):
+                if not await _send_kook_image_links(event, links_message):
+                    return messages.text("search.links_rejected", lang=lang)
+            else:
+                await event.send(MessageChain().message(links_message))
             confirmation = messages.text("search.images_sent", lang=lang)
             if image_links_only is True and invocation.call_id:
                 self.links_only_delivery = (invocation, confirmation)
-            return f"{confirmation}\n\n{links_message}"
+            return f"{confirmation}\n\n{json.dumps(hits, ensure_ascii=False)}"
         chat = chatui_citations.active_chat_run(event)
         bot = bot_citations.current_turn(event)
         for hit in hits:

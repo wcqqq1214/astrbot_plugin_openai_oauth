@@ -1096,7 +1096,10 @@ class ScopedSearchTests(RoutingFixture):
         await self.run_search(prompt, arguments, *responses, source=source)
         followup = json.loads(self.requests[-1][1].content)
         self.assertIn("This lookup is complete.", followup["instructions"])
-        self.assertEqual([t.get("name") for t in followup["tools"]], ["create_note"])
+        self.assertEqual(
+            [t.get("name") for t in followup["tools"]],
+            ["create_note", "tavily_extract_web_page"],
+        )
         return next(
             item["output"]
             for item in followup["input"]
@@ -1104,16 +1107,16 @@ class ScopedSearchTests(RoutingFixture):
         )
 
     async def test_image_results_keep_each_original_and_optional_page(self):
-        # Same block separators and caption boundaries as magpie's codex-image-search.json.
+        # Codex can attach the caption with or without a space after the hash.
         output = ("-" * 80 + "\n").join(
             (
                 (
                     "River at night (https://photos.example/night)\nciteturn0image0 \n"
-                    "Image URL: https://cdn.example/river.jpg# River at night\nLights."
+                    "Image URL: https://cdn.example/river.svg#night# River at night\nLights."
                 ),
                 (
                     "\ue200cite\ue202Quay\ue201 (https://photos.example/quay)\nciteturn0image1 \n"
-                    "Image URL: https://cdn.example/quay.jpg# Quay"
+                    "Image URL: https://cdn.example/quay.jpg#Dadaocheng Wharf Container Market at Night\n\nWarm string lights."
                 ),
                 "Pier\nciteturn0image2 \nImage URL: https://cdn.example/pier.jpg# Pier",
             )
@@ -1127,11 +1130,20 @@ class ScopedSearchTests(RoutingFixture):
         )
         delivered = self.event.send.await_args.args[0].chain[0].text
         confirmation = provider_module.messages.text("search.images_sent")
-        self.assertEqual(result, f"{confirmation}\n\n{delivered}")
+        receipt, contents = result.split("\n\n", 1)
+        self.assertEqual(receipt, confirmation)
+        river, quay, pier = json.loads(contents)
+        self.assertEqual(river["caption"], "River at night\nLights.")
+        self.assertEqual(
+            quay["caption"],
+            "Dadaocheng Wharf Container Market at Night\n\nWarm string lights.",
+        )
+        self.assertEqual(quay["image_url"], "https://cdn.example/quay.jpg")
+        self.assertNotIn("source_url", pier)
         self.assertEqual(
             delivered.split("\n\n"),
             [
-                "River at night\n[原图](https://cdn.example/river.jpg)\n[来源网页](https://photos.example/night)",
+                "River at night\n[原图](https://cdn.example/river.svg#night)\n[来源网页](https://photos.example/night)",
                 "Quay\n[原图](https://cdn.example/quay.jpg)\n[来源网页](https://photos.example/quay)",
                 "Pier\n[原图](https://cdn.example/pier.jpg)",
             ],
@@ -1161,7 +1173,23 @@ class ScopedSearchTests(RoutingFixture):
         )
         self.assertEqual(self.transports[-1][0], "http://other:8080")
 
+    def kook_response(self, code):
+        from astrbot.core.platform import MessageType
+        from astrbot.core.platform.sources.kook.kook_event import KookEvent
+
+        self.event.mock_add_spec(KookEvent)
+        self.event.astrbot_message_type = MessageType.GROUP_MESSAGE
+        self.event.channel_id = "test-channel"
+        self.event.client = mock.MagicMock()
+        response = (
+            self.event.client.http_client.post.return_value.__aenter__.return_value
+        )
+        response.status = 200
+        response.json = mock.AsyncMock(return_value={"code": code})
+
     async def test_delivered_image_links_only_finish_with_confirmation(self):
+        self.kook_response(0)
+        sent = self.enterContext(mock.patch.object(AstrMessageEvent, "send"))
         runner = await self.run_search(
             "找一张大稻埕夜景照片。",
             {"query": "大稻埕夜景", "search_type": "image", "image_links_only": True},
@@ -1170,7 +1198,7 @@ class ScopedSearchTests(RoutingFixture):
             ),
             source="local",
         )
-        self.event.send.assert_awaited_once()
+        sent.assert_awaited_once()
         self.assertTrue(runner.done())
         self.assertEqual(
             runner.final_llm_resp.completion_text,
@@ -1181,16 +1209,29 @@ class ScopedSearchTests(RoutingFixture):
             ["responses", "alpha/search"],
         )
 
+    async def test_kook_rejected_image_links_do_not_confirm_delivery(self):
+        self.kook_response(40000)
+        result = await self.search(
+            "找一张大稻埕夜景照片。",
+            {"query": "大稻埕夜景", "search_type": "image", "image_links_only": True},
+            httpx.Response(
+                200, json={"output": "Night\nImage URL: https://cdn.example/night.jpg"}
+            ),
+            source="local",
+        )
+        self.assertEqual(result, provider_module.messages.text("search.links_rejected"))
+        self.event.client.http_client.post.assert_called_once()
+
     async def test_scope_rejection_empty_search_and_toggle(self):
         args = {
             "search_type": "web",
             "query": "pathlib",
             "allowed_domains": ["docs.python.org"],
-            "blocked_domains": ["example.com"],
+            "blocked_domains": ["www.example.com"],
             "recency_days": 7,
         }
         error = await self.search(
-            "只查 docs.python.org，排除 example.com，最近 7 天",
+            "只查 docs.python.org，排除 www.example.com，最近 7 天",
             args,
             httpx.Response(422),
             source="local",
@@ -1212,7 +1253,7 @@ class ScopedSearchTests(RoutingFixture):
             body["settings"]["filters"],
             {
                 "allowed_domains": ["docs.python.org"],
-                "blocked_domains": ["example.com"],
+                "blocked_domains": ["www.example.com"],
             },
         )
         before = len(self.requests)
@@ -1328,6 +1369,10 @@ class ScopedSearchTests(RoutingFixture):
         descriptive = f"[Path documentation]({page})"
         self.assertEqual(
             bot.render(descriptive, {}, {}, None, final_answer=True), descriptive
+        )
+        plain = f"官方说明：{page}"
+        self.assertEqual(
+            bot.render(plain, {}, {page: "pathlib"}, None, final_answer=True), plain
         )
 
         text = f"Documentation ([docs.python.org]({page}))"

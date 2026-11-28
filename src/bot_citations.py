@@ -187,8 +187,7 @@ class BotCitations:
             if inline and (
                 url in linked
                 or _link(platform, f"〔{number}〕", url) in body
-                or f"]({url})" in body
-                or (platform == "slack" and f"<{url}|" in body)
+                or cites_url(body, url)
             ):
                 continue
             label = title if title == url else f"{title} {url}"

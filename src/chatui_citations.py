@@ -58,7 +58,7 @@ def compact_citation(url: str, cards: str) -> Callable[[str], str]:
 def cites_url(body: str, url: str) -> bool:
     return (
         re.search(
-            rf"(?:^|[\s(<（]){re.escape(url)}(?=$|[\s)>）|。，！？]|[.,;!?](?:\s|$))",
+            rf"(?:^|[\s(<（：]){re.escape(url)}(?=$|[\s)>）|。，！？]|[.,;!?](?:\s|$))",
             body,
         )
         is not None
