@@ -59,22 +59,6 @@ def drop_unsupported_params(*bodies: dict[str, Any]) -> None:
         )
 
 
-def resolve_service_tier(
-    preferred: str | None,
-    supported_tiers: tuple[str, ...] | frozenset[str] | None,
-) -> str | None:
-    """Resolve the outbound ``service_tier`` for a model's reported capabilities."""
-    if preferred not in _SUPPORTED_SERVICE_TIERS:
-        return None
-    if supported_tiers is None:
-        return preferred
-    if preferred == "ultrafast":
-        if "ultrafast" in supported_tiers:
-            return "ultrafast"
-        return "priority" if "priority" in supported_tiers else None
-    return "priority" if "priority" in supported_tiers else None
-
-
 def apply_service_tier(
     payloads: dict[str, Any],
     extra_body: dict[str, Any],

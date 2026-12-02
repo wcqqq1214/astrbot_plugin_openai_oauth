@@ -267,9 +267,7 @@ _catalog_efforts: dict[str, tuple[str, ...]] = {}
 _catalog_service_tiers: dict[str, dict[str, tuple[str, ...]]] = {}
 _catalog_fetch_failed_until: dict[str, float] = {}
 _catalog_fetch_tasks: dict[str, asyncio.Task[None]] = {}
-_local_catalog: (
-    tuple[Path, int, dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]] | None
-) = None
+_local_catalog: tuple[Path, int, dict[str, tuple[str, ...]]] | None = None
 
 
 def _effort_name(value: str) -> str:
@@ -326,36 +324,9 @@ def _catalog_service_tiers_by_model(data: Any) -> dict[str, tuple[str, ...]]:
     return result
 
 
-def _read_local_catalog() -> (
-    tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]] | tuple[None, None]
-):
-    global _local_catalog
-    home = (
-        _codex_home
-        or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    )
-    path = home / "models_cache.json"
-    try:
-        mtime = path.stat().st_mtime_ns
-        if _local_catalog is None or _local_catalog[:2] != (path, mtime):
-            data = json.loads(path.read_text("utf-8"))
-            _local_catalog = (
-                path,
-                mtime,
-                _catalog_efforts_by_model(data),
-                _catalog_service_tiers_by_model(data),
-            )
-    except (OSError, ValueError):
-        return None, None
-    return _local_catalog[2], _local_catalog[3]
-
-
-def remember_catalog(data: Any, *, account_id: str = "") -> None:
-    """Keep the capabilities a fetched catalog reports for each model."""
+def remember_catalog(data: Any) -> None:
+    """Keep the reasoning levels a fetched catalog reports for each model."""
     _catalog_efforts.update(_catalog_efforts_by_model(data))
-    if account_id:
-        _catalog_service_tiers[account_id] = _catalog_service_tiers_by_model(data)
-        _catalog_fetch_failed_until.pop(account_id, None)
 
 
 def supported_efforts(model: Any) -> tuple[str, ...] | None:
@@ -364,29 +335,24 @@ def supported_efforts(model: Any) -> tuple[str, ...] | None:
     The live catalog is fetched when models are listed; local Codex keeps the
     same catalog in ``models_cache.json``, which covers the time before that.
     """
+    global _local_catalog
     if not isinstance(model, str) or not model:
         return None
     if model in _catalog_efforts:
         return _catalog_efforts[model]
-    efforts, _ = _read_local_catalog()
-    return efforts.get(model) if efforts is not None else None
-
-
-def supported_service_tiers(
-    model: Any,
-    *,
-    account_id: str = "",
-    use_local_cache: bool = False,
-) -> tuple[str, ...] | None:
-    """Return a model's supported ``service_tier`` IDs for an account, or ``None`` if unknown."""
-    if not isinstance(model, str) or not model:
+    home = (
+        _codex_home
+        or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    )
+    path = home / "models_cache.json"
+    try:
+        mtime = path.stat().st_mtime_ns
+        if _local_catalog is None or _local_catalog[:2] != (path, mtime):
+            parsed = _catalog_efforts_by_model(json.loads(path.read_text("utf-8")))
+            _local_catalog = (path, mtime, parsed)
+    except (OSError, ValueError):
         return None
-    if account_id and account_id in _catalog_service_tiers:
-        return _catalog_service_tiers[account_id].get(model)
-    if use_local_cache:
-        _, tiers = _read_local_catalog()
-        return tiers.get(model) if tiers is not None else None
-    return None
+    return _local_catalog[2].get(model)
 
 
 async def ensure_service_tier_catalog(
@@ -396,19 +362,11 @@ async def ensure_service_tier_catalog(
     proxy: str | None = None,
     originator: str = DEFAULT_ORIGINATOR,
     user_agent: str = "",
-    *,
-    use_local_cache: bool = False,
 ) -> tuple[str, ...] | None:
     """Return cached or freshly fetched ``service_tier`` capabilities for ``account_id``."""
-    if not isinstance(model, str) or not model:
-        return None
     key = _catalog_account_key(access_token, account_id)
-    if key and key in _catalog_service_tiers:
+    if key in _catalog_service_tiers:
         return _catalog_service_tiers[key].get(model)
-    if use_local_cache:
-        _, local_tiers = _read_local_catalog()
-        if local_tiers is not None and model in local_tiers:
-            return local_tiers[model]
     if not key or time.monotonic() < _catalog_fetch_failed_until.get(key, 0.0):
         return None
     task = _catalog_fetch_tasks.get(key)
@@ -416,7 +374,7 @@ async def ensure_service_tier_catalog(
 
         async def fetch() -> None:
             try:
-                await fetch_models(
+                await _fetch_model_catalog(
                     access_token,
                     account_id,
                     proxy,
@@ -436,9 +394,6 @@ async def ensure_service_tier_catalog(
 
         task = asyncio.create_task(fetch())
         _catalog_fetch_tasks[key] = task
-        task.add_done_callback(
-            lambda done: None if done.cancelled() else done.exception()
-        )
     await asyncio.shield(task)
     return _catalog_service_tiers.get(key, {}).get(model)
 
@@ -461,6 +416,21 @@ async def fetch_models(
     user_agent: str = "",
 ) -> list[str]:
     """Fetch and normalize the live Codex model catalog."""
+    data = await _fetch_model_catalog(
+        access_token, account_id, proxy, originator, user_agent
+    )
+    remember_catalog(data)
+    return extract_model_ids(data)
+
+
+async def _fetch_model_catalog(
+    access_token: str,
+    account_id: str,
+    proxy: str | None,
+    originator: str,
+    user_agent: str,
+) -> Any:
+    """Fetch the live catalog and cache speed tiers for the requesting account."""
     user_agent = resolve_user_agent(user_agent)
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -486,10 +456,10 @@ async def fetch_models(
                 raise CredentialExpiredError() from exc
             raise
         data = resp.json()
-        remember_catalog(
-            data, account_id=_catalog_account_key(access_token, account_id)
-        )
-        return extract_model_ids(data)
+        key = _catalog_account_key(access_token, account_id)
+        _catalog_service_tiers[key] = _catalog_service_tiers_by_model(data)
+        _catalog_fetch_failed_until.pop(key, None)
+        return data
     finally:
         await client.aclose()
 

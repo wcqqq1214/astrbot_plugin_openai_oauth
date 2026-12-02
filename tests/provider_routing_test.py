@@ -1911,23 +1911,24 @@ class RoutingTests(RoutingFixture):
             "other", routing_mode="fixed", service_tier="ultrafast"
         )
 
-        # Local Codex's models_cache.json must only apply to accounts matching local Codex.
+        # The CLI cache can outlive a login switch. Only its reasoning levels are used.
         home = Path(self.enterContext(TemporaryDirectory()))
         (home / "models_cache.json").write_text(
             json.dumps(
                 {
                     "models": [
-                        {"slug": "test-model", "service_tiers": [{"id": "priority"}]}
+                        {
+                            "slug": "test-model",
+                            "service_tiers": [{"id": "ultrafast"}],
+                            "supported_reasoning_levels": [{"effort": "max"}],
+                        }
                     ]
                 }
             )
         )
         oauth.set_codex_home(home)
         self.addCleanup(oauth.set_codex_home, None)
-        self.addCleanup(oauth._catalog_efforts.clear)
-
-        # Fallback account ("other", account_id="b") must fetch its own catalog
-        # rather than reusing local's ("a") models_cache.json.
+        self.enterContext(patch.dict(oauth._catalog_efforts, clear=True))
         self.catalog_outcomes = [
             httpx.Response(
                 200,
@@ -1935,20 +1936,21 @@ class RoutingTests(RoutingFixture):
                     "models": [
                         {
                             "slug": "test-model",
-                            "service_tiers": [
-                                {"id": "priority"},
-                                {"id": "ultrafast"},
-                            ],
+                            "service_tiers": [{"id": tier}],
+                            "supported_reasoning_levels": [{"effort": "high"}],
                         }
                     ]
                 },
             )
+            for tier in ("priority", "ultrafast")
         ]
         self.outcomes["local"] = ["quota"]
         await self.collect(public=True)
         self.assertEqual(self.requested(), ["local", "other"])
-        self.assertEqual(len(self.catalog_requests), 1)
-        self.assertEqual(self.catalog_requests[0].headers["chatgpt-account-id"], "b")
+        self.assertEqual(
+            [r.headers["chatgpt-account-id"] for r in self.catalog_requests], ["a", "b"]
+        )
+        self.assertEqual(oauth.supported_efforts("test-model"), ("max",))
         self.assertEqual(
             json.loads(self.requests[0][1].content)["service_tier"], "priority"
         )

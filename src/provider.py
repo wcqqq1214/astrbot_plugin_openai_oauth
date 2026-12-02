@@ -822,26 +822,14 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             or "unknown"
         )
 
-    @staticmethod
-    def _matches_local_codex(coordinator: Any, snapshot: CredentialSnapshot) -> bool:
-        if snapshot.credential_origin == LOCAL:
-            return True
-        local_store = getattr(coordinator, "local_store", None)
-        local_login = local_store.read() if local_store is not None else None
-        return bool(
-            local_login is not None
-            and snapshot.account_id
-            and local_login.credentials.get("account_id") == snapshot.account_id
-        )
-
     async def _resolve_service_tier(
         self,
         coordinator: Any,
         snapshot: CredentialSnapshot,
         model: str,
-        preferred_tier: str,
     ) -> str | None:
-        if preferred_tier not in ("priority", "ultrafast"):
+        preferred_tier = coordinator.providers.service_tier(snapshot.source_id)
+        if preferred_tier == "standard":
             return None
         settings = coordinator.source_settings(snapshot.source_id)
         supported = await oauth.ensure_service_tier_catalog(
@@ -851,9 +839,10 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             settings["proxy"] or None,
             settings["originator"] or DEFAULT_ORIGINATOR,
             oauth.resolve_user_agent(settings["user_agent"]),
-            use_local_cache=self._matches_local_codex(coordinator, snapshot),
         )
-        return codex_request.resolve_service_tier(preferred_tier, supported)
+        if supported is None or preferred_tier in supported:
+            return preferred_tier
+        return "priority" if "priority" in supported else None
 
     async def _stream_from_source(
         self,
@@ -892,9 +881,8 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             snapshot = await coordinator.get_snapshot(source_id)
             coordinator.ensure_inference_available(source_id)
             effective_model = self._effective_model(base_payloads)
-            preferred_tier = coordinator.providers.service_tier(source_id)
             service_tier = await self._resolve_service_tier(
-                coordinator, snapshot, effective_model, preferred_tier
+                coordinator, snapshot, effective_model
             )
             identity = snapshot.account_id or snapshot.access_token
             if seen is not None and identity != selected_identity:
