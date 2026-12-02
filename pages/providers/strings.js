@@ -55,7 +55,8 @@ export const strings = {
     speedStandard: "Standard",
     speedPriority: "Fast",
     speedUltrafast: "Ultrafast",
-    speedHelp: "Codex chat requests sent through this account use this speed tier.",
+    speedHelp:
+      "Preferred speed for Codex chat requests via this account. Falls back Ultrafast → Fast → Standard when a model does not list the tier (keeps the selected tier if unknown). Faster tiers may increase quota usage.",
     saving: "Saving…",
     saveFailed: (name, message) => `Could not save ${name}: ${message}`,
     saveUnknown: "Save status unknown. Reloaded latest state.",
@@ -233,7 +234,8 @@ export const strings = {
     speedStandard: "标准",
     speedPriority: "Fast",
     speedUltrafast: "Ultrafast",
-    speedHelp: "通过此账号发送的 Codex 对话请求使用此速度档位。",
+    speedHelp:
+      "通过此账号发送的 Codex 对话请求首选此速度。模型不支持时按 Ultrafast → Fast → 标准适配，目录未知时保留所选档位；加速档位可能增加额度消耗。",
     saving: "正在保存…",
     saveFailed: (name, message) => `保存「${name}」失败：${message}`,
     saveUnknown: "保存结果未知，已刷新最新状态。",
@@ -405,7 +407,8 @@ export const strings = {
     speedStandard: "Стандартная",
     speedPriority: "Fast",
     speedUltrafast: "Ultrafast",
-    speedHelp: "Этот режим скорости применяется к запросам чата Codex через этот аккаунт.",
+    speedHelp:
+      "Предпочтительная скорость для запросов чата Codex через этот аккаунт. Если модель не поддерживает выбранный режим, выполняется подбор Ultrafast → Fast → Стандартная (при неизвестном каталоге сохраняется выбранный режим). Ускоренные режимы могут расходовать больше лимита.",
     saving: "Сохранение…",
     saveFailed: (name, message) => `Не удалось сохранить «${name}»: ${message}`,
     saveUnknown: "Статус сохранения неизвестен. Состояние обновлено.",
@@ -571,7 +574,8 @@ export const strings = {
     speedStandard: "標準",
     speedPriority: "Fast",
     speedUltrafast: "Ultrafast",
-    speedHelp: "このアカウント経由で送信される Codex チャットリクエストにこの速度を使用します。",
+    speedHelp:
+      "このアカウント経由の Codex チャットでの優先速度です。モデルが非対応の場合は Ultrafast → Fast → 標準の順に調整されます（カタログ不明時は選択値を維持）。高速モードは利用枠の消費が増える場合があります。",
     saving: "保存中…",
     saveFailed: (name, message) => `「${name}」を保存できませんでした：${message}`,
     saveUnknown: "保存結果を確認できません。最新の状態を再読み込みしました。",

@@ -807,6 +807,54 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 raise
             raise RoutingExhaustedError(failures, "startup_timeout") from None
 
+    def _effective_model(self, payloads: dict[str, Any]) -> str:
+        custom_extra_body = getattr(self, "provider_config", {}).get(
+            "custom_extra_body"
+        )
+        return str(
+            (
+                custom_extra_body.get("model")
+                if isinstance(custom_extra_body, dict)
+                else None
+            )
+            or payloads.get("model")
+            or (self.get_model() if hasattr(self, "model_name") else "")
+            or "unknown"
+        )
+
+    @staticmethod
+    def _matches_local_codex(coordinator: Any, snapshot: CredentialSnapshot) -> bool:
+        if snapshot.credential_origin == LOCAL:
+            return True
+        local_store = getattr(coordinator, "local_store", None)
+        local_login = local_store.read() if local_store is not None else None
+        return bool(
+            local_login is not None
+            and snapshot.account_id
+            and local_login.credentials.get("account_id") == snapshot.account_id
+        )
+
+    async def _resolve_service_tier(
+        self,
+        coordinator: Any,
+        snapshot: CredentialSnapshot,
+        model: str,
+        preferred_tier: str,
+    ) -> str | None:
+        if preferred_tier not in ("priority", "ultrafast"):
+            return None
+        settings = coordinator.source_settings(snapshot.source_id)
+        supported = await oauth.ensure_service_tier_catalog(
+            model,
+            snapshot.access_token,
+            snapshot.account_id,
+            settings["proxy"] or None,
+            settings["originator"] or DEFAULT_ORIGINATOR,
+            oauth.resolve_user_agent(settings["user_agent"]),
+            use_local_cache=self._matches_local_codex(coordinator, snapshot),
+        )
+        return codex_request.resolve_service_tier(preferred_tier, supported)
+
     async def _stream_from_source(
         self,
         source_id: str,
@@ -843,7 +891,11 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             coordinator.ensure_inference_available(source_id)
             snapshot = await coordinator.get_snapshot(source_id)
             coordinator.ensure_inference_available(source_id)
-            service_tier = coordinator.providers.service_tier(source_id)
+            effective_model = self._effective_model(base_payloads)
+            preferred_tier = coordinator.providers.service_tier(source_id)
+            service_tier = await self._resolve_service_tier(
+                coordinator, snapshot, effective_model, preferred_tier
+            )
             identity = snapshot.account_id or snapshot.access_token
             if seen is not None and identity != selected_identity:
                 if identity in seen:
@@ -911,22 +963,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         )
                     except CredentialError:
                         account_name = source_id
-                    custom_extra_body = getattr(self, "provider_config", {}).get(
-                        "custom_extra_body"
-                    )
-                    effective_model = (
-                        (
-                            custom_extra_body.get("model")
-                            if isinstance(custom_extra_body, dict)
-                            else None
-                        )
-                        or base_payloads.get("model")
-                        or (self.get_model() if hasattr(self, "get_model") else "")
-                        or "unknown"
-                    )
                     raise ServiceTierUnsupportedError(
                         account_name=account_name,
-                        model=str(effective_model),
+                        model=effective_model,
                         service_tier=service_tier,
                     ) from None
                 if (

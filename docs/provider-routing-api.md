@@ -86,7 +86,7 @@ Account objects returned by `providers/list`, `providers/update`, and `account/s
 {"source_id": "OpenAI Subscribe", "enabled": false}
 ```
 
-`enabled` must be a JSON boolean (`null`, numbers, strings, and unknown keys return HTTP 400); `name` requires 1–80 non-whitespace characters; `service_tier` accepts `"standard"` (default, omits `service_tier` from outbound Codex chat requests), `"priority"` (Fast), or `"ultrafast"` (Ultrafast). Omitting `service_tier` in a partial update preserves the existing value. HTTP 200 response:
+`enabled` must be a JSON boolean (`null`, numbers, strings, and unknown keys return HTTP 400); `name` requires 1–80 non-whitespace characters; `service_tier` accepts `"standard"` (default, omits `service_tier` from outbound Codex chat requests), `"priority"` (Fast), or `"ultrafast"` (Ultrafast). Omitting `service_tier` in a partial update preserves the existing value. For `"priority"` and `"ultrafast"`, the plugin resolves the outbound tier per request from the active account's `/codex/models` `service_tiers[].id` capability list (`Ultrafast → Fast → Standard`), distinguishing known-empty `service_tiers: []` (omits `service_tier`) from missing/unknown catalog data (keeps the configured tier) without mutating saved config; local `models_cache.json` is used only when confirmed to belong to the active account. Faster tiers may increase quota consumption. HTTP 200 response:
 
 ```json
 {

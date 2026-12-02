@@ -173,6 +173,12 @@ class RoutingFixture(unittest.IsolatedAsyncioTestCase):
         self.output = []
         self.catalog_outcomes = []
         self.catalog_requests = []
+        oauth._catalog_service_tiers.clear()
+        oauth._catalog_fetch_failed_until.clear()
+        oauth._catalog_fetch_tasks.clear()
+        self.addCleanup(oauth._catalog_service_tiers.clear)
+        self.addCleanup(oauth._catalog_fetch_failed_until.clear)
+        self.addCleanup(oauth._catalog_fetch_tasks.clear)
 
         async def handle(request):
             sid = request.headers["originator"]
@@ -1833,6 +1839,157 @@ class RoutingTests(RoutingFixture):
         ):
             await self.registry.edit("other", service_tier="ultrafast")
         self.assertEqual(self.registry.service_tier("other"), "priority")
+
+    async def test_service_tier_adapts_per_model_catalog_without_mutating_config(self):
+        self.coordinator.default_source_factory = runtime._build_default_source_config
+        await self.registry.migrate()
+        await self.registry.edit(
+            "local", routing_mode="fixed", service_tier="ultrafast"
+        )
+        self.catalog_outcomes = [
+            httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "slug": "model-ultra",
+                            "service_tiers": [
+                                {"id": "priority"},
+                                {"id": "ultrafast"},
+                            ],
+                        },
+                        {
+                            "slug": "model-fast",
+                            "service_tiers": [{"id": "priority"}],
+                        },
+                        {
+                            "slug": "model-empty",
+                            "service_tiers": [],
+                        },
+                        {
+                            "slug": "model-unknown",
+                        },
+                    ]
+                },
+            )
+        ]
+
+        async def send(model, *, stream=True):
+            self.provider._prepare_chat_payload = AsyncMock(
+                return_value=({"model": model, "input": []}, None)
+            )
+            if stream:
+                async for _ in self.provider.text_chat_stream(prompt="hi"):
+                    pass
+            else:
+                await self.provider.text_chat(prompt="hi")
+            return json.loads(self.requests[-1][1].content)
+
+        # Ultrafast -> Fast -> Ultrafast -> Empty (omitted) -> Unknown (keeps ultrafast)
+        bodies = [
+            await send("model-ultra", stream=True),
+            await send("model-fast", stream=False),
+            await send("model-ultra", stream=False),
+            await send("model-empty", stream=True),
+            await send("model-unknown", stream=True),
+        ]
+        self.assertEqual(bodies[0]["service_tier"], "ultrafast")
+        self.assertEqual(bodies[1]["service_tier"], "priority")
+        self.assertEqual(bodies[2]["service_tier"], "ultrafast")
+        self.assertNotIn("service_tier", bodies[3])
+        self.assertEqual(bodies[4]["service_tier"], "ultrafast")
+        self.assertEqual(len(self.catalog_requests), 1)
+        self.assertEqual(self.registry.service_tier("local"), "ultrafast")
+
+    async def test_service_tier_catalog_is_account_scoped_and_recalculated_on_fallback(
+        self,
+    ):
+        self.coordinator.default_source_factory = runtime._build_default_source_config
+        await self.registry.migrate()
+        await self.registry.edit("local", routing_mode="auto", service_tier="ultrafast")
+        await self.registry.edit(
+            "other", routing_mode="fixed", service_tier="ultrafast"
+        )
+
+        # Local Codex's models_cache.json must only apply to accounts matching local Codex.
+        home = Path(self.enterContext(TemporaryDirectory()))
+        (home / "models_cache.json").write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {"slug": "test-model", "service_tiers": [{"id": "priority"}]}
+                    ]
+                }
+            )
+        )
+        oauth.set_codex_home(home)
+        self.addCleanup(oauth.set_codex_home, None)
+        self.addCleanup(oauth._catalog_efforts.clear)
+
+        # Fallback account ("other", account_id="b") must fetch its own catalog
+        # rather than reusing local's ("a") models_cache.json.
+        self.catalog_outcomes = [
+            httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "slug": "test-model",
+                            "service_tiers": [
+                                {"id": "priority"},
+                                {"id": "ultrafast"},
+                            ],
+                        }
+                    ]
+                },
+            )
+        ]
+        self.outcomes["local"] = ["quota"]
+        await self.collect(public=True)
+        self.assertEqual(self.requested(), ["local", "other"])
+        self.assertEqual(len(self.catalog_requests), 1)
+        self.assertEqual(self.catalog_requests[0].headers["chatgpt-account-id"], "b")
+        self.assertEqual(
+            json.loads(self.requests[0][1].content)["service_tier"], "priority"
+        )
+        self.assertEqual(
+            json.loads(self.requests[1][1].content)["service_tier"], "ultrafast"
+        )
+
+    async def test_standard_skips_catalog_and_cold_start_shares_fetch_and_backoff(self):
+        self.coordinator.default_source_factory = runtime._build_default_source_config
+        await self.registry.migrate()
+        await self.registry.edit("other", routing_mode="fixed", service_tier="standard")
+        await self.registry.update_routing("other", model_id="model")
+
+        await self.collect(public=True)
+        self.assertNotIn("service_tier", json.loads(self.requests[-1][1].content))
+        self.assertEqual(len(self.catalog_requests), 0)
+
+        # Cold-start failure backs off without refreshing credentials and keeps preferred tier.
+        await self.registry.edit("other", service_tier="priority")
+        self.catalog_outcomes = [httpx.Response(500, json={"error": "boom"})]
+        await self.collect(public=True)
+        await self.collect(public=True)
+        self.assertEqual(len(self.catalog_requests), 1)
+        self.assertEqual(
+            json.loads(self.requests[-1][1].content)["service_tier"], "priority"
+        )
+        self.refresh.assert_not_awaited()
+
+        # Concurrent cold-start requests on a new account share one catalog fetch.
+        oauth._catalog_fetch_failed_until.clear()
+        self.catalog_requests.clear()
+        self.catalog_outcomes = [
+            httpx.Response(
+                200,
+                json={"models": [{"slug": "test-model", "service_tiers": []}]},
+            )
+        ]
+        await asyncio.gather(self.collect(public=True), self.collect(public=True))
+        self.assertEqual(len(self.catalog_requests), 1)
+        self.assertNotIn("service_tier", json.loads(self.requests[-1][1].content))
+        self.assertNotIn("service_tier", json.loads(self.requests[-2][1].content))
 
 
 if __name__ == "__main__":

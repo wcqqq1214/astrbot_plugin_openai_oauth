@@ -477,7 +477,7 @@ await openSettings("本地 Codex");
 assert.equal(ids.get("settings-routing-fixed").attributes["aria-pressed"], "true");
 assert.match(read("settings-routing-help"), /仅使用此账号/);
 assert.equal(speedSelect.value, "standard");
-assert.match(read("settings-speed-help"), /通过此账号发送的 Codex 对话请求使用此速度档位/);
+assert.match(read("settings-speed-help"), /首选此速度.*Ultrafast → Fast → 标准/);
 await click(ids.get("settings-cancel"));
 
 // Local Codex can be disabled; only the changed field is sent and the

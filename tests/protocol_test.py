@@ -23,6 +23,7 @@ os.chdir(REPO_ROOT)
 
 oauth = importlib.import_module("data.plugins.astrbot_plugin_openai_oauth.src.oauth")
 plugin = importlib.import_module("data.plugins.astrbot_plugin_openai_oauth.main")
+codex_request = importlib.import_module(f"{plugin.__package__}.src.codex_request")
 usage_service = importlib.import_module(f"{plugin.__package__}.src.usage")
 messages = importlib.import_module(f"{plugin.__package__}.src.messages")
 
@@ -266,7 +267,10 @@ def test_model_reasoning_levels() -> None:
                             {
                                 "slug": "gpt-local",
                                 "supported_reasoning_levels": [{"effort": "medium"}],
-                            }
+                                "service_tiers": [{"id": "priority"}],
+                            },
+                            {"slug": "gpt-empty", "service_tiers": []},
+                            {"slug": "gpt-malformed", "service_tiers": [{"id": ""}]},
                         ]
                     }
                 )
@@ -275,8 +279,68 @@ def test_model_reasoning_levels() -> None:
                 oauth.supported_efforts("gpt-local") == ("medium",),
                 "local Codex's cached catalog fills in before the live one",
             )
+            check(
+                oauth.supported_service_tiers("gpt-local", use_local_cache=True)
+                == ("priority",)
+                and oauth.supported_service_tiers("gpt-local", use_local_cache=False)
+                is None,
+                "local models_cache.json is used only when confirmed for this account",
+            )
+            check(
+                oauth.supported_service_tiers("gpt-empty", use_local_cache=True) == ()
+                and oauth.supported_service_tiers("gpt-malformed", use_local_cache=True)
+                is None
+                and oauth.supported_service_tiers("gpt-missing", use_local_cache=True)
+                is None,
+                "explicit empty service_tiers is () while malformed/missing stays None",
+            )
+            oauth.remember_catalog(
+                {
+                    "models": [
+                        {
+                            "slug": "shared-model",
+                            "service_tiers": [{"id": "priority"}, {"id": "ultrafast"}],
+                        }
+                    ]
+                },
+                account_id="acct-pro",
+            )
+            oauth.remember_catalog(
+                {"models": [{"slug": "shared-model", "service_tiers": []}]},
+                account_id="acct-plus",
+            )
+            check(
+                oauth.supported_service_tiers("shared-model", account_id="acct-pro")
+                == ("priority", "ultrafast")
+                and oauth.supported_service_tiers(
+                    "shared-model", account_id="acct-plus"
+                )
+                == (),
+                "two accounts keep separate service_tier capabilities for the same model",
+            )
+            check(
+                codex_request.resolve_service_tier(
+                    "standard", ("priority", "ultrafast")
+                )
+                is None
+                and codex_request.resolve_service_tier("priority", ("priority",))
+                == "priority"
+                and codex_request.resolve_service_tier("priority", ()) is None
+                and codex_request.resolve_service_tier(
+                    "ultrafast", ("priority", "ultrafast")
+                )
+                == "ultrafast"
+                and codex_request.resolve_service_tier("ultrafast", ("priority",))
+                == "priority"
+                and codex_request.resolve_service_tier("ultrafast", ()) is None
+                and codex_request.resolve_service_tier("priority", None) == "priority"
+                and codex_request.resolve_service_tier("ultrafast", None)
+                == "ultrafast",
+                "resolve_service_tier implements the full B1 decision table",
+            )
         finally:
             oauth._catalog_efforts.clear()
+            oauth._catalog_service_tiers.clear()
             oauth.set_codex_home(None)
 
 

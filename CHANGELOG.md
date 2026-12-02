@@ -4,7 +4,7 @@
 
 ### 新增
 
-- 在 **Plugin Views → providers** 账号右侧齿轮的设置弹窗中新增 **响应速度** 三档设置（**标准** / **Fast** / **Ultrafast**），每个账号独立保存并作用于经该账号发出的 Codex 对话请求。账号设置是 `service_tier` 的唯一生效来源，会覆盖旧模型自定义请求体中的 `service_tier`（保留原模型配置与 `reasoning.effort` / `/effort`）；自动回退切换账号后改用目标账号的响应速度；若上游明确拒绝所选档位，直接返回明确报错而不静默降档或切号。
+- 在 **Plugin Views → providers** 账号右侧齿轮的设置弹窗中新增 **响应速度** 三档首选设置（**标准** / **Fast** / **Ultrafast**），每个账号独立保存并作用于经该账号发出的 Codex 对话请求。插件根据当前账号的模型目录按 `Ultrafast → Fast → 标准` 动态适配各模型支持的档位，目录未知时保留所选档位（仅作用于当次请求，加速档位可能增加额度消耗）；账号设置是 `service_tier` 的唯一生效来源，会覆盖旧模型自定义请求体中的 `service_tier`（保留原模型配置与 `reasoning.effort` / `/effort`）；自动回退切换账号后按新账号的目录与配置重新计算；若上游明确拒绝实际发送的档位，直接返回明确报错而不降档重试或切号。
 - 开启原生网络搜索后，可查找已有图片并打开原图及来源页，也可为单次搜索指定允许域名、排除域名和最近天数。
 
 ### 修复
@@ -18,7 +18,7 @@
 
 ### Added
 
-- Add a per-account **Response speed** selector (**Standard** / **Fast** / **Ultrafast**) in the account settings dialog under **Plugin Views → providers**. Each account stores its own tier for Codex chat requests and acts as the sole source of `service_tier`, overriding any `service_tier` left in legacy model custom request bodies while preserving model configs and `reasoning.effort` / `/effort`. Automatic fallback applies the fallback account's own speed tier, and upstream rejections of an unsupported tier fail explicitly without silent downgrade or switching accounts.
+- Add a per-account **Response speed** selector (**Standard** / **Fast** / **Ultrafast**) in the account settings dialog under **Plugin Views → providers**. Each account stores its preferred tier and resolves the outbound `service_tier` per request from that account's `/codex/models` catalog (`Ultrafast → Fast → Standard`, keeping the selected tier when catalog capability is unknown; faster tiers may increase quota consumption). Account settings act as the sole source of `service_tier`, overriding any `service_tier` left in legacy model custom request bodies while preserving model configs and `reasoning.effort` / `/effort`. Automatic fallback recalculates from the fallback account's catalog and tier, and explicit upstream rejections of the sent tier fail without downgrading or switching accounts.
 - Native web search can find existing images with links to originals and source pages. Each search can include or exclude domains and limit results to the last N days.
 
 ### Fixed
