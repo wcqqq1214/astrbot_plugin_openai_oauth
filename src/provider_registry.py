@@ -25,6 +25,8 @@ LOCAL = "local_codex"
 DEVICE = "device_oauth"
 ACCOUNTS_KEY = "oauth_accounts"
 ROUTING_KEY = "oauth_routing"
+DEFAULT_SERVICE_TIER = "standard"
+SERVICE_TIERS = ("standard", "priority", "ultrafast")
 UNSET = object()
 
 
@@ -53,6 +55,16 @@ class ProviderRegistry:
     def routing_mode(self, source_id: str) -> str:
         value = self.policy_source(source_id).get("oauth_routing_mode", "fixed")
         return "auto" if value == "auto" else "fixed"
+
+    def service_tier(self, source_id: str) -> str:
+        value = self.policy_source(source_id).get(
+            "oauth_service_tier", DEFAULT_SERVICE_TIER
+        )
+        return (
+            value
+            if isinstance(value, str) and value in SERVICE_TIERS
+            else DEFAULT_SERVICE_TIER
+        )
 
     def candidates(self, source_id: str) -> list[str]:
         if self.routing_mode(source_id) == "fixed":
@@ -380,6 +392,7 @@ class ProviderRegistry:
                 if source.get("type") == c.provider_type:
                     source.setdefault("enable", True)
                     source.setdefault("oauth_routing_mode", "fixed")
+                    source.setdefault("oauth_service_tier", DEFAULT_SERVICE_TIER)
             routing = deepcopy(self.routing())
             routing.setdefault(
                 "default_account_id",
@@ -515,6 +528,7 @@ class ProviderRegistry:
                     name=self.name(name),
                     credential_mode=DEVICE,
                     oauth_routing_mode="fixed",
+                    oauth_service_tier=DEFAULT_SERVICE_TIER,
                 )
             else:
                 source = self.coordinator.source(source_id)
@@ -539,6 +553,7 @@ class ProviderRegistry:
         name: Any = UNSET,
         enabled: Any = UNSET,
         routing_mode: Any = UNSET,
+        service_tier: Any = UNSET,
         delete: bool = False,
     ) -> None:
         if name is not UNSET:
@@ -551,9 +566,22 @@ class ProviderRegistry:
             raise CredentialSourceError(
                 "routing_mode must be fixed or auto.", code="invalid_request"
             )
-        if not delete and name is UNSET and enabled is UNSET and routing_mode is UNSET:
+        if service_tier is not UNSET and (
+            type(service_tier) is not str or service_tier not in SERVICE_TIERS
+        ):
             raise CredentialSourceError(
-                "Provide name, enabled or routing_mode to update.",
+                "service_tier must be standard, priority or ultrafast.",
+                code="invalid_request",
+            )
+        if (
+            not delete
+            and name is UNSET
+            and enabled is UNSET
+            and routing_mode is UNSET
+            and service_tier is UNSET
+        ):
+            raise CredentialSourceError(
+                "Provide name, enabled, routing_mode or service_tier to update.",
                 code="invalid_request",
             )
         async with self.lock, self.coordinator.source_lock(source_id):
@@ -614,6 +642,8 @@ class ProviderRegistry:
                     source["enable"] = enabled
                 if routing_mode is not UNSET:
                     source["oauth_routing_mode"] = routing_mode
+                if service_tier is not UNSET:
+                    source["oauth_service_tier"] = service_tier
             proposed_routing = deepcopy(self.routing())
             try:
                 await self._save(previous)

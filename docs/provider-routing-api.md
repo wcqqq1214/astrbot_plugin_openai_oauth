@@ -7,7 +7,7 @@ All endpoints are mounted under `/astrbot_plugin_openai_oauth/` using AstrBot's 
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /astrbot_plugin_openai_oauth/providers/list` | List accounts, routing bindings, and the current `native_web_search` and `image_enabled` settings. |
-| `POST /astrbot_plugin_openai_oauth/providers/update` | Rename an account, toggle `enabled`, or switch `routing_mode` (`fixed` / `auto`). |
+| `POST /astrbot_plugin_openai_oauth/providers/update` | Rename an account, toggle `enabled`, switch `routing_mode` (`fixed` / `auto`), or set `service_tier` (`standard` / `priority` / `ultrafast`). |
 | `POST /astrbot_plugin_openai_oauth/providers/delete` | Delete a device-code account (when not set as default or bound to any model). |
 | `POST /astrbot_plugin_openai_oauth/routing/update` | Set the default account or pin/unpin a model's account binding. |
 | `POST /astrbot_plugin_openai_oauth/settings/update` | Update one boolean setting, either `native_web_search` or `image_enabled`. |
@@ -80,13 +80,13 @@ Selection and setting changes take effect immediately on persistence without rel
 
 Account objects returned by `providers/list`, `providers/update`, and `account/status` include `enabled: boolean`, independent of health `status` (`ready`, `cooling`, `not_logged_in`, `reauth_required`, `refreshing`, `degraded`, `invalid`).
 
-`POST providers/update` accepts partial updates (`source_id` plus at least one of `name`, `enabled`, `routing_mode`):
+`POST providers/update` accepts partial updates (`source_id` plus at least one of `name`, `enabled`, `routing_mode`, `service_tier`):
 
 ```json
 {"source_id": "OpenAI Subscribe", "enabled": false}
 ```
 
-`enabled` must be a JSON boolean (`null`, numbers, strings, and unknown keys return HTTP 400); `name` requires 1–80 non-whitespace characters. HTTP 200 response:
+`enabled` must be a JSON boolean (`null`, numbers, strings, and unknown keys return HTTP 400); `name` requires 1–80 non-whitespace characters; `service_tier` accepts `"standard"` (default, omits `service_tier` from outbound Codex chat requests), `"priority"` (Fast), or `"ultrafast"` (Ultrafast). Omitting `service_tier` in a partial update preserves the existing value. HTTP 200 response:
 
 ```json
 {
@@ -96,6 +96,7 @@ Account objects returned by `providers/list`, `providers/update`, and `account/s
     "name": "Local Codex",
     "enabled": false,
     "routing_mode": "fixed",
+    "service_tier": "standard",
     "credential_mode": "local_codex",
     "credential_source": "local_codex",
     "status": "ready"
@@ -132,13 +133,14 @@ Candidate order is resolved at request start, and `enabled` + health are re-chec
 | Auth rejected (401) | Refreshes once within budget; on second failure/rejection, marks `reauth_required` and tries next account. |
 | Network / temporary upstream error | Bounded same-account retries, then tries next account. |
 | Ordinary rate limit (non-quota 429) | Tries next account without marking quota cooldown. |
+| Configured `service_tier` rejected by upstream (`400`/`403`/`422`/SSE error) | Fails immediately with `ServiceTierUnsupportedError` (account, model, and tier); never downgrades or switches accounts. |
 | Invalid request, unsupported model, unclassified error | Fails immediately; never changes model or rotates accounts. |
 | Any output already emitted (including reasoning/tool output) | Never replays; emits final `role="err"` item so AstrBot's outer fallback will not re-run. |
 | Cancelled | Propagates cancellation with no fallback. |
 
 ### Transport, headers, and budgets
 
-Fallback keeps the same model and body while isolating per-account credentials, `chatgpt-account-id`, `proxy`, `originator`, `User-Agent`, and pooled HTTP transports (replaced when account or proxy changes so cookies never cross accounts). Preferred-account custom headers do not carry into fallback accounts: inherited headers re-read for the chosen account, gateway headers apply across accounts, and auth/identity headers come from the active snapshot.
+Fallback keeps the same model and base body while resolving per-account `service_tier` (stored internally as `oauth_service_tier`) and isolating credentials, `chatgpt-account-id`, `proxy`, `originator`, `User-Agent`, and pooled HTTP transports (replaced when account or proxy changes so cookies never cross accounts). Preferred-account custom headers and `service_tier` do not carry into fallback accounts: inherited headers re-read for the chosen account, gateway headers apply across accounts, `service_tier` is re-applied from the chosen account (overriding any `service_tier` in model `custom_extra_body` without mutating it), and auth/identity headers come from the active snapshot.
 
 In `auto` mode, `request_max_retries` (AstrBot default `5`) caps **all inference HTTP attempts** across the request (max 2 attempts per temporary-retry batch; token refreshes do not reset it). Control-plane calls sit outside that counter under a 120s startup deadline, which clears once a response stream opens (allowing long reasoning before the first delta); if a stream fails pre-output, the next candidate gets a fresh 120s window. `fixed` mode keeps its normal per-source retry policy.
 

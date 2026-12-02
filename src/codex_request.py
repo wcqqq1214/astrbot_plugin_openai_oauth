@@ -59,6 +59,18 @@ def drop_unsupported_params(*bodies: dict[str, Any]) -> None:
         )
 
 
+def apply_service_tier(
+    payloads: dict[str, Any],
+    extra_body: dict[str, Any],
+    service_tier: str | None,
+) -> None:
+    """Apply the selected account's speed tier as the sole source of ``service_tier``."""
+    payloads.pop("service_tier", None)
+    extra_body.pop("service_tier", None)
+    if service_tier in _SUPPORTED_SERVICE_TIERS:
+        extra_body["service_tier"] = service_tier
+
+
 def default_tool_strict(*bodies: dict[str, Any]) -> None:
     """Default function tools to non-strict like Codex CLI does.
 

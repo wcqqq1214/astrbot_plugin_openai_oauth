@@ -655,6 +655,100 @@ def test_error_classification() -> None:
         "5xx is classified as temporary",
     )
 
+    class _ParamError(_Error):
+        def __init__(self, status_code: int, body=None, param: str = "") -> None:
+            super().__init__(status_code, body)
+            self.param = param
+
+    check(
+        oauth.is_service_tier_rejection(
+            _ParamError(
+                400,
+                {"error": {"message": "Invalid parameter", "param": "service_tier"}},
+                param="service_tier",
+            ),
+            "ultrafast",
+        ),
+        "400 with param=service_tier is detected as speed tier rejection",
+    )
+    check(
+        oauth.is_service_tier_rejection(
+            _Error(
+                403,
+                {
+                    "detail": {
+                        "code": "unsupported_service_tier",
+                        "message": "Ultrafast is not available on this plan",
+                    }
+                },
+            ),
+            "ultrafast",
+        ),
+        "403 FastAPI detail rejecting service_tier is detected",
+    )
+    check(
+        oauth.is_service_tier_rejection(
+            _Error(422, {"detail": "priority tier is not supported for this model"}),
+            "priority",
+        ),
+        "422 mentioning requested tier with rejection cue is detected",
+    )
+    check(
+        not oauth.is_service_tier_rejection(
+            _ParamError(
+                400, {"error": {"param": "service_tier"}}, param="service_tier"
+            ),
+            "standard",
+        ),
+        "standard tier never triggers speed tier rejection",
+    )
+    check(
+        not oauth.is_service_tier_rejection(
+            _Error(
+                429,
+                {
+                    "error": {
+                        "code": "usage_limit_reached",
+                        "message": "priority quota exceeded",
+                    }
+                },
+            ),
+            "priority",
+        ),
+        "usage_limit 429 is never misclassified as tier rejection",
+    )
+    check(
+        not oauth.is_service_tier_rejection(
+            _Error(401, {"error": {"message": "service_tier token expired"}}),
+            "ultrafast",
+        ),
+        "401 credential failure is never misclassified as tier rejection",
+    )
+    check(
+        not oauth.is_service_tier_rejection(
+            _Error(503, {"error": {"message": "service_tier overloaded"}}),
+            "ultrafast",
+        ),
+        "5xx temporary failure is never misclassified as tier rejection",
+    )
+
+    for lang, expected_phrase in (
+        ("zh-CN", "响应速度"),
+        ("en-US", "response speed"),
+        ("ru-RU", "скорость ответа"),
+        ("ja-JP", "応答速度"),
+    ):
+        formatted = messages.format_service_tier_unsupported(
+            "Work", "gpt-5.4", "ultrafast", lang=lang
+        )
+        check(
+            "Work" in formatted
+            and "gpt-5.4" in formatted
+            and "Ultrafast" in formatted
+            and expected_phrase in formatted,
+            f"format_service_tier_unsupported renders {lang}",
+        )
+
 
 if __name__ == "__main__":
     test_models()

@@ -172,6 +172,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             all(
                 self.registry.routing_mode(s["id"]) == "fixed"
+                and self.registry.service_tier(s["id"]) == "standard"
                 for s in self.registry.owned()
             )
         )
@@ -227,6 +228,9 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             {"enabled": 1},
             {"enabled": "false"},
             {"name": None},
+            {"service_tier": None},
+            {"service_tier": "fast"},
+            {"service_tier": 123},
             {},
             {"enable": False},
         ):
@@ -438,6 +442,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         ):
             listing = payload(await web_api._handle_providers_list())
         self.assertEqual(listing["providers"][0]["credential_mode"], "local_codex")
+        self.assertEqual(listing["providers"][0]["service_tier"], "standard")
         for secret in (self.creds["access_token"], self.creds["refresh_token"]):
             self.assertNotIn(secret, json.dumps(listing))
         device_id = listing["providers"][1]["id"]

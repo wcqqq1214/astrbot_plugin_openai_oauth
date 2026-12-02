@@ -1547,6 +1547,293 @@ class RoutingTests(RoutingFixture):
         self.assertTrue(self.registry.enabled("other"))
         self.assertEqual(self.registry.routing_mode("other"), "fixed")
 
+    async def test_service_tier_applies_to_codex_chat_and_ignores_other_endpoints(
+        self,
+    ):
+        self.coordinator.default_source_factory = runtime._build_default_source_config
+        await self.registry.migrate()
+        await self.registry.edit("local", routing_mode="fixed")
+        for tier, expected in (
+            ("standard", None),
+            ("priority", "priority"),
+            ("ultrafast", "ultrafast"),
+        ):
+            with self.subTest(tier=tier):
+                await self.registry.edit("local", service_tier=tier)
+                self.requests.clear()
+                await self.collect(public=True)
+                self.assertEqual(len(self.requests), 1)
+                body = json.loads(self.requests[0][1].content)
+                if expected is None:
+                    self.assertNotIn("service_tier", body)
+                else:
+                    self.assertEqual(body["service_tier"], expected)
+
+        # Tool-call follow-up turns also apply the serving account's service_tier,
+        # while image generation/edit, scoped search, usage, and models do not.
+        await self.registry.edit("local", service_tier="ultrafast")
+        self.requests.clear()
+        self.catalog_requests.clear()
+        await self.provider.get_models()
+        self.assertEqual(len(self.catalog_requests), 1)
+        self.assertNotIn("service_tier", str(self.catalog_requests[0].url))
+
+        def completed(output):
+            event = {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp",
+                    "status": "completed",
+                    "output": output,
+                },
+            }
+            return httpx.Response(
+                200,
+                text=f"data: {json.dumps(event)}\n\n",
+                headers={"content-type": "text/event-stream"},
+            )
+
+        star, event = await self.image_entrypoints()
+        star.context.get_registered_star = lambda _: star
+        tool = copy(llm_tools.get_func(image_generation.TOOL_NAME))
+        tool.handler = star.codex_generate_image
+        self.addCleanup(runtime.astrbot_image_bridge.install(runtime.PROVIDER_TYPE))
+        call = {
+            "type": "function_call",
+            "name": tool.name,
+            "call_id": "draw-tier",
+            "arguments": json.dumps({"prompt": "Skyline", "image_only": False}),
+        }
+        self.requests.clear()
+        self.outcomes["local"] = [
+            completed([call]),
+            image_response(sample_png()),
+            "ok",
+        ]
+        runner = ToolLoopAgentRunner()
+        context = ContextWrapper(
+            context=SimpleNamespace(event=event, context=star.context)
+        )
+        await runner.reset(
+            self.provider,
+            ProviderRequest(
+                prompt="Draw skyline and describe it", func_tool=ToolSet(tools=[tool])
+            ),
+            context,
+            FunctionToolExecutor(),
+            BaseAgentRunHooks(),
+        )
+        for _ in range(2):
+            async for _ in runner.step():
+                pass
+        self.assertTrue(runner.done())
+        chat_bodies = [
+            json.loads(req.content)
+            for _, req in self.requests
+            if req.url.path.endswith("/responses")
+        ]
+        image_bodies = [
+            json.loads(req.content)
+            for _, req in self.requests
+            if req.url.path.endswith("/images/generations")
+        ]
+        self.assertEqual(len(chat_bodies), 2)
+        self.assertEqual(len(image_bodies), 1)
+        self.assertTrue(all(b.get("service_tier") == "ultrafast" for b in chat_bodies))
+        self.assertNotIn("service_tier", image_bodies[0])
+
+    async def test_service_tier_follows_binding_default_and_fallback_without_bleed(
+        self,
+    ):
+        self.coordinator.default_source_factory = runtime._build_default_source_config
+        await self.registry.migrate()
+        await self.registry.edit("local", routing_mode="auto", service_tier="priority")
+        await self.registry.edit("other", routing_mode="fixed", service_tier="standard")
+
+        # 1. Model binding selects bound account's tier.
+        await self.registry.update_routing("other", model_id="model")
+        await self.collect(public=True)
+        self.assertEqual(self.requested(), ["other"])
+        self.assertNotIn("service_tier", json.loads(self.requests[-1][1].content))
+
+        # 2. Unpinned model follows default account's tier when default changes.
+        await self.registry.update_routing(None, model_id="model")
+        await self.registry.update_routing("local")
+        await self.collect(public=True)
+        self.assertEqual(self.requested()[-1], "local")
+        self.assertEqual(
+            json.loads(self.requests[-1][1].content)["service_tier"], "priority"
+        )
+
+        await self.registry.update_routing("other")
+        await self.registry.edit("other", service_tier="ultrafast")
+        await self.collect(public=True)
+        self.assertEqual(self.requested()[-1], "other")
+        self.assertEqual(
+            json.loads(self.requests[-1][1].content)["service_tier"], "ultrafast"
+        )
+
+        # 3. Real A -> B fallback: A sends priority, B omits service_tier when standard.
+        await self.registry.update_routing("local")
+        await self.registry.edit("other", service_tier="standard")
+        self.requests.clear()
+        self.outcomes["local"] = ["network", "network"]
+        await self.collect(public=True)
+        self.assertEqual(self.requested(), ["local", "local", "other"])
+        self.assertEqual(
+            json.loads(self.requests[0][1].content)["service_tier"], "priority"
+        )
+        self.assertEqual(
+            json.loads(self.requests[1][1].content)["service_tier"], "priority"
+        )
+        self.assertNotIn("service_tier", json.loads(self.requests[2][1].content))
+
+        # 4. Fallback to Ultrafast account sends ultrafast and keeps concurrent requests isolated.
+        await self.registry.edit("other", service_tier="ultrafast")
+        self.requests.clear()
+        self.outcomes["local"] = ["quota"]
+        await self.collect(public=True)
+        self.assertEqual(self.requested(), ["local", "other"])
+        self.assertEqual(
+            json.loads(self.requests[0][1].content)["service_tier"], "priority"
+        )
+        self.assertEqual(
+            json.loads(self.requests[1][1].content)["service_tier"], "ultrafast"
+        )
+
+    async def test_provider_service_tier_overrides_legacy_model_extra_body_and_keeps_effort(
+        self,
+    ):
+        self.coordinator.default_source_factory = runtime._build_default_source_config
+        await self.registry.migrate()
+        legacy_extra = {
+            "service_tier": "priority",
+            "reasoning": {"effort": "high"},
+        }
+        self.provider.provider_config["custom_extra_body"] = deepcopy(legacy_extra)
+
+        await self.registry.edit("local", routing_mode="fixed", service_tier="standard")
+        self.requests.clear()
+        await self.collect(public=True)
+        standard_body = json.loads(self.requests[-1][1].content)
+        self.assertNotIn("service_tier", standard_body)
+        self.assertEqual(standard_body["reasoning"]["effort"], "high")
+        self.assertEqual(
+            self.provider.provider_config["custom_extra_body"], legacy_extra
+        )
+
+        await self.registry.edit("local", service_tier="ultrafast")
+        self.requests.clear()
+        await self.collect(public=True)
+        ultrafast_body = json.loads(self.requests[-1][1].content)
+        self.assertEqual(ultrafast_body["service_tier"], "ultrafast")
+        self.assertEqual(ultrafast_body["reasoning"]["effort"], "high")
+        self.assertEqual(
+            self.provider.provider_config["custom_extra_body"], legacy_extra
+        )
+
+    async def test_rejected_service_tier_does_not_downgrade_or_switch_accounts(self):
+        self.coordinator.default_source_factory = runtime._build_default_source_config
+        await self.registry.migrate()
+        await self.registry.edit(
+            "local", name="Primary", routing_mode="auto", service_tier="ultrafast"
+        )
+        await self.registry.edit("other", routing_mode="fixed", service_tier="standard")
+
+        rejections = (
+            httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "message": "Invalid service_tier 'ultrafast'",
+                        "param": "service_tier",
+                    }
+                },
+            ),
+            httpx.Response(
+                403,
+                json={
+                    "detail": {
+                        "code": "unsupported_service_tier",
+                        "message": "Ultrafast is not supported on this account",
+                    }
+                },
+            ),
+            httpx.Response(
+                200,
+                text="data: "
+                + json.dumps(
+                    {
+                        "type": "response.failed",
+                        "response": {
+                            "id": "resp-fail",
+                            "status": "failed",
+                            "error": {
+                                "code": "unsupported_service_tier",
+                                "param": "service_tier",
+                                "message": "Ultrafast is not enabled",
+                            },
+                        },
+                    }
+                )
+                + "\n\n",
+                headers={"content-type": "text/event-stream"},
+            ),
+        )
+        for rejection in rejections:
+            with self.subTest(status=rejection.status_code):
+                self.requests.clear()
+                self.outcomes["local"] = [rejection]
+                with self.assertRaises(store.ServiceTierUnsupportedError) as ctx:
+                    await self.collect(public=True)
+                self.assertEqual(self.requested(), ["local"])
+                self.assertIn("Primary", str(ctx.exception))
+                self.assertIn("test-model", str(ctx.exception))
+                self.assertIn("Ultrafast", str(ctx.exception))
+                self.assertIn("Plugin Views → providers", str(ctx.exception))
+                self.assertEqual(
+                    self.coordinator.account_view("local")["status"], "ready"
+                )
+
+        # Contrast: quota exhaustion still marks cooling and falls back to other's tier.
+        self.requests.clear()
+        self.outcomes["local"] = [
+            httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "code": "usage_limit_reached",
+                        "message": "ultrafast quota limit reached",
+                    }
+                },
+            )
+        ]
+        await self.collect(public=True)
+        self.assertEqual(self.requested(), ["local", "other"])
+        self.assertNotIn("service_tier", json.loads(self.requests[-1][1].content))
+        self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
+
+    async def test_service_tier_api_validates_preserves_and_rolls_back(self):
+        with request_context({"source_id": "other", "service_tier": "priority"}):
+            result = payload(await web_api._handle_provider_update())
+        self.assertEqual(result["provider"]["service_tier"], "priority")
+        with request_context({"source_id": "other", "name": "Renamed"}):
+            preserved = payload(await web_api._handle_provider_update())
+        self.assertEqual(preserved["provider"]["service_tier"], "priority")
+        for value in (None, False, 1, [], {}, "fast", "default"):
+            with request_context({"source_id": "other", "service_tier": value}):
+                self.assertEqual(
+                    (await web_api._handle_provider_update()).status_code, 400
+                )
+        with (
+            patch.object(
+                self.conf, "save_config_async", new=AsyncMock(side_effect=OSError)
+            ),
+            self.assertRaises(store.CredentialPersistenceError),
+        ):
+            await self.registry.edit("other", service_tier="ultrafast")
+        self.assertEqual(self.registry.service_tier("other"), "priority")
+
 
 if __name__ == "__main__":
     unittest.main()

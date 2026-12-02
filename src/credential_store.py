@@ -101,6 +101,27 @@ class CredentialCooldownError(CredentialError):
         super().__init__("The OpenAI subscription is temporarily unavailable.")
 
 
+class ServiceTierUnsupportedError(CredentialError):
+    """The upstream rejected the configured response speed tier for this account/model."""
+
+    code = "service_tier_unsupported"
+
+    def __init__(
+        self,
+        *,
+        account_name: str,
+        model: str,
+        service_tier: str,
+    ) -> None:
+        self.account_name = account_name
+        self.model = model
+        self.service_tier = service_tier
+        super().__init__(
+            f'Account "{account_name}" does not support {service_tier} '
+            f"response speed with model {model}."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class CredentialSnapshot:
     """An immutable source-scoped view of OAuth credentials."""

@@ -407,7 +407,8 @@ def _status_code(error: BaseException) -> int | None:
     return value if isinstance(value, int) else None
 
 
-def _error_details(error: BaseException) -> tuple[str, str, str]:
+def _error_param_and_details(error: BaseException) -> tuple[str, str, str, str]:
+    param = getattr(error, "param", "")
     code = getattr(error, "code", "")
     error_type = getattr(error, "type", "")
     message = ""
@@ -419,18 +420,84 @@ def _error_details(error: BaseException) -> tuple[str, str, str]:
             pass
     if isinstance(body, dict):
         nested = body.get("error")
+        if not isinstance(nested, dict) and "detail" in body:
+            detail = body.get("detail")
+            if isinstance(detail, dict):
+                nested = detail
+            elif isinstance(detail, str) and not message:
+                message = detail
         payload = nested if isinstance(nested, dict) else body
+        param = payload.get("param", param)
         code = payload.get("code", nested if isinstance(nested, str) else code)
         error_type = payload.get("type", error_type)
-        message = payload.get("message", "")
-    elif isinstance(body, str) and body.lower() in {"invalid_grant", "invalid_token"}:
-        code = body
+        message = payload.get("message", message)
+    elif isinstance(body, str):
+        if body.lower() in {"invalid_grant", "invalid_token"}:
+            code = body
+        elif not message:
+            message = body
     if not message:
         message = str(error)
     return (
+        str(param or "").lower(),
         str(code or "").lower(),
         str(error_type or "").lower(),
         str(message or "").lower(),
+    )
+
+
+def _error_details(error: BaseException) -> tuple[str, str, str]:
+    _, code, error_type, message = _error_param_and_details(error)
+    return code, error_type, message
+
+
+_TIER_REJECTION_CUES = (
+    "unsupported",
+    "not supported",
+    "invalid",
+    "unavailable",
+    "not available",
+    "not enabled",
+    "not allowed",
+    "not permitted",
+    "entitlement",
+    "plan",
+    "tier",
+    "rejected",
+    "forbidden",
+    "denied",
+    "upgrade",
+    "requires",
+)
+
+
+def is_service_tier_rejection(error: BaseException, service_tier: str | None) -> bool:
+    """Return whether an upstream error explicitly rejected the configured speed tier."""
+    if service_tier not in {"priority", "ultrafast"}:
+        return False
+    if classify_codex_error(error) in {
+        "credential",
+        "usage_limit",
+        "rate_limit",
+        "temporary",
+    }:
+        return False
+    status_code = _status_code(error)
+    if status_code is not None and status_code not in {400, 403, 422}:
+        return False
+    param, code, error_type, message = _error_param_and_details(error)
+    if param == "service_tier":
+        return True
+    if (
+        "service_tier" in code
+        or "service_tier" in error_type
+        or "service_tier" in message
+        or "service tier" in message
+    ):
+        return True
+    combined = f"{code} {error_type} {message}"
+    return (service_tier in code or service_tier in message) and any(
+        cue in combined for cue in _TIER_REJECTION_CUES
     )
 
 

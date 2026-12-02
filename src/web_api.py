@@ -317,7 +317,7 @@ async def _edit_provider(*, delete: bool) -> Any:
         source_id = body.get("source_id")
         if not isinstance(source_id, str) or not source_id:
             raise CredentialSourceError("Invalid provider ID.", code="invalid_request")
-        if set(body) - {"source_id", "name", "enabled", "routing_mode"}:
+        if set(body) - {"source_id", "name", "enabled", "routing_mode", "service_tier"}:
             raise CredentialSourceError(
                 "Unknown provider update field.", code="invalid_request"
             )
@@ -327,7 +327,7 @@ async def _edit_provider(*, delete: bool) -> Any:
             delete=delete,
             **{
                 key: body[key]
-                for key in ("name", "enabled", "routing_mode")
+                for key in ("name", "enabled", "routing_mode", "service_tier")
                 if key in body
             },
         )

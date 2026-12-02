@@ -203,6 +203,7 @@ class LocalCredentialCoordinator(CredentialCoordinator):
             name=source.get("name") or source_id,
             enabled=self.providers.enabled(source_id),
             routing_mode=self.providers.routing_mode(source_id),
+            service_tier=self.providers.service_tier(source_id),
             credential_mode=mode,
             credential_source="local_codex" if mode == LOCAL else "plugin",
         )

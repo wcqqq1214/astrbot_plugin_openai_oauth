@@ -28,6 +28,7 @@ const providerList = byId("providers");
 const saveError = byId("save-error");
 const settingsDialog = byId("settings-dialog");
 const settingsNameInput = byId("settings-name");
+const settingsSpeedSelect = byId("settings-speed");
 const settingsSave = byId("settings-save");
 const settingsCancel = byId("settings-cancel");
 const closeSettingsButton = byId("close-settings");
@@ -35,6 +36,7 @@ const settingsRouting = {
   fixed: byId("settings-routing-fixed"),
   auto: byId("settings-routing-auto"),
 };
+const serviceTiers = ["standard", "priority", "ultrafast"];
 const plans = {
   free: "Free",
   go: "Go",
@@ -137,7 +139,7 @@ const pendingChanges = new Map();
 // response keeps the locally confirmed editable fields instead.
 const lastMutation = new Map();
 let mutationSeq = 0;
-const editableFields = ["name", "enabled", "routing_mode"];
+const editableFields = ["name", "enabled", "routing_mode", "service_tier"];
 // The open settings dialog. A session is bound to one source ID for its whole
 // lifetime and is replaced, never mutated, when the dialog opens again, so a
 // late reply can compare identity before touching the dialog. `base` holds
@@ -159,6 +161,11 @@ function applyLocale(locale) {
     "settings-routing-label": t.routingLabel,
     "settings-routing-fixed": t.routingFixed,
     "settings-routing-auto": t.routingAuto,
+    "settings-speed-label": t.speedLabel,
+    "settings-speed-standard": t.speedStandard,
+    "settings-speed-priority": t.speedPriority,
+    "settings-speed-ultrafast": t.speedUltrafast,
+    "settings-speed-help": t.speedHelp,
     "settings-cancel": t.cancelEdit,
     "settings-save": t.saveName,
     "settings-account-label": t.accountLabel,
@@ -293,6 +300,12 @@ function isEnabled(provider) {
 
 function routingMode(provider) {
   return provider?.routing_mode === "auto" ? "auto" : "fixed";
+}
+
+function serviceTier(provider) {
+  return serviceTiers.includes(provider?.service_tier)
+    ? provider.service_tier
+    : "standard";
 }
 
 function windowLabel(seconds, short = false) {
@@ -944,6 +957,7 @@ function openSettings(sourceId) {
   const base = {
     name: defaultLocalName ? t.local : String(view.name || ""),
     routing_mode: routingMode(view),
+    service_tier: serviceTier(view),
   };
   settings = {
     sourceId,
@@ -960,6 +974,7 @@ function openSettings(sourceId) {
     suspended: false,
   };
   settingsNameInput.value = base.name;
+  settingsSpeedSelect.value = base.service_tier;
   renderSettings();
   settingsDialog.showModal();
   settingsNameInput.focus?.();
@@ -974,6 +989,8 @@ function settingsChanges(session = settings) {
   if (name !== session.base.name) changes.name = name;
   if (session.draft.routing_mode !== session.base.routing_mode)
     changes.routing_mode = session.draft.routing_mode;
+  if (session.draft.service_tier !== session.base.service_tier)
+    changes.service_tier = session.draft.service_tier;
   return changes;
 }
 
@@ -1053,6 +1070,8 @@ function renderSettings() {
   }
   byId("settings-routing-help").textContent =
     mode === "auto" ? t.routingAutoHelp : t.routingFixedHelp;
+  settingsSpeedSelect.value = session.draft.service_tier;
+  settingsSpeedSelect.disabled = busy;
   const dirty = Object.keys(settingsChanges(session)).length > 0;
   const saving = session.busy === "save";
   settingsSave.disabled = busy || !dirty || nameMissing || !provider;
@@ -1153,6 +1172,8 @@ async function saveSettings() {
   }
   if (current && "routing_mode" in changes && routingMode(current) === changes.routing_mode)
     session.base.routing_mode = changes.routing_mode;
+  if (current && "service_tier" in changes && serviceTier(current) === changes.service_tier)
+    session.base.service_tier = changes.service_tier;
   session.busy = null;
   session.error = outcome.message;
   renderSettings();
@@ -1658,6 +1679,12 @@ loginNameInput.addEventListener("keydown", (event) => {
 byId("add-provider").addEventListener("click", () => openLogin());
 settingsRouting.fixed.addEventListener("click", () => setSettingsRouting("fixed"));
 settingsRouting.auto.addEventListener("click", () => setSettingsRouting("auto"));
+settingsSpeedSelect.addEventListener("change", () => {
+  if (!settings || settings.busy || defaultAccountBusy) return;
+  const next = String(settingsSpeedSelect.value || "");
+  settings.draft.service_tier = serviceTiers.includes(next) ? next : "standard";
+  renderSettings();
+});
 settingsNameInput.addEventListener("input", () => {
   if (!settings || settings.busy || defaultAccountBusy) return;
   settings.draft.name = String(settingsNameInput.value || "");

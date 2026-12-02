@@ -41,7 +41,15 @@ SUCCESS = [
 
 class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
     async def run_stream(
-        self, attempts, *, limit=None, before_attempt=None, payload=None, tools=None
+        self,
+        attempts,
+        *,
+        limit=None,
+        before_attempt=None,
+        payload=None,
+        tools=None,
+        service_tier=None,
+        custom_extra_body=None,
     ):
         requests = []
         self.headers = []
@@ -77,7 +85,13 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
             return response
 
         provider = object.__new__(module.ProviderOpenAICodex)
-        provider.provider_config = {"custom_extra_body": {"reasoning_effort": "low"}}
+        provider.provider_config = {
+            "custom_extra_body": (
+                custom_extra_body
+                if custom_extra_body is not None
+                else {"reasoning_effort": "low"}
+            )
+        }
         provider.default_params = ["model", "input", "store"]
         error = None
         async with AsyncOpenAI(
@@ -95,6 +109,7 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                         tools,
                         request_max_retries=limit,
                         session_effort="high",
+                        service_tier=service_tier,
                         before_attempt=before_attempt,
                     ):
                         output.append(item)
@@ -250,28 +265,38 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output[-1].tools_call_args, [{"x": 1}, {"y": 2}])
 
     async def test_unsupported_parameters_are_not_sent(self):
+        caller_payload = {
+            "model": "test",
+            "input": [],
+            "temperature": 0.2,
+            "top_p": 0.9,
+            "max_output_tokens": 100,
+            "max_tokens": 100,
+            "service_tier": "priority",
+        }
+        legacy_extra = {"service_tier": "ultrafast", "reasoning": {"effort": "low"}}
         requests, _, error, _ = await self.run_stream(
             [SUCCESS],
-            payload={
-                "model": "test",
-                "input": [],
-                "temperature": 0.2,
-                "top_p": 0.9,
-                "max_output_tokens": 100,
-                "max_tokens": 100,
-                "service_tier": "flex",
-            },
+            payload=caller_payload,
+            service_tier="standard",
+            custom_extra_body=legacy_extra,
         )
         self.assertIsNone(error)
         for key in ("temperature", "top_p", "max_output_tokens", "max_tokens"):
             self.assertNotIn(key, requests[0])
         self.assertNotIn("service_tier", requests[0])
+        self.assertEqual(requests[0]["reasoning"]["effort"], "high")
+        self.assertEqual(caller_payload["service_tier"], "priority")
+        self.assertEqual(legacy_extra["service_tier"], "ultrafast")
 
-        requests, _, _, _ = await self.run_stream(
-            [SUCCESS],
-            payload={"model": "test", "input": [], "service_tier": "priority"},
-        )
-        self.assertEqual(requests[0]["service_tier"], "priority")
+        for tier in ("priority", "ultrafast"):
+            requests, _, _, _ = await self.run_stream(
+                [SUCCESS],
+                payload={"model": "test", "input": [], "service_tier": "flex"},
+                service_tier=tier,
+                custom_extra_body={"service_tier": "standard"},
+            )
+            self.assertEqual(requests[0]["service_tier"], tier)
 
     def test_prompt_cache_key_is_stable_per_conversation(self):
         key = codex_request.prompt_cache_key

@@ -129,6 +129,10 @@ _CATALOG: dict[str, dict[str, str]] = {
         "provider.routing_timeout": "自动回退超时，暂无可用账号。",
         "provider.routing_attempt_limit": "已达自动回退重试上限，暂无可用账号。",
         "provider.routing_detail": "{summary}（{details}）",
+        "provider.service_tier_unsupported": (
+            "账号「{account}」使用模型 {model} 时不支持「{tier}」响应速度。"
+            "请前往 Plugin Views → providers 打开该账号设置，将响应速度改为其他档位后重试。"
+        ),
         "provider.reason.disabled": "已停用",
         "provider.reason.cooling": "额度冷却中",
         "provider.reason.reauth_required": "需重新登录",
@@ -237,6 +241,10 @@ _CATALOG: dict[str, dict[str, str]] = {
         "provider.routing_timeout": "Automatic fallback timed out with no available OpenAI account.",
         "provider.routing_attempt_limit": "Automatic fallback reached its retry limit with no available OpenAI account.",
         "provider.routing_detail": "{summary} ({details})",
+        "provider.service_tier_unsupported": (
+            'Account "{account}" does not support {tier} response speed with model {model}. '
+            "Open this account's settings in Plugin Views → providers and select another speed tier."
+        ),
         "provider.reason.disabled": "disabled",
         "provider.reason.cooling": "cooling down",
         "provider.reason.reauth_required": "sign-in expired",
@@ -345,6 +353,10 @@ _CATALOG: dict[str, dict[str, str]] = {
         "provider.routing_timeout": "Превышено время ожидания автоперехода: нет доступных аккаунтов.",
         "provider.routing_attempt_limit": "Достигнут лимит попыток автоперехода: нет доступных аккаунтов.",
         "provider.routing_detail": "{summary} ({details})",
+        "provider.service_tier_unsupported": (
+            "Аккаунт «{account}» не поддерживает скорость ответа {tier} для модели {model}. "
+            "Откройте настройки этого аккаунта в Plugin Views → providers и выберите другой режим скорости."
+        ),
         "provider.reason.disabled": "отключён",
         "provider.reason.cooling": "восстановление лимита",
         "provider.reason.reauth_required": "требуется повторный вход",
@@ -453,6 +465,10 @@ _CATALOG: dict[str, dict[str, str]] = {
         "provider.routing_timeout": "自動切替がタイムアウトし、利用可能なアカウントが見つかりませんでした。",
         "provider.routing_attempt_limit": "自動切替の再試行上限に達し、利用可能なアカウントがありません。",
         "provider.routing_detail": "{summary}（{details}）",
+        "provider.service_tier_unsupported": (
+            "アカウント「{account}」ではモデル {model} に対して応答速度「{tier}」を利用できません。"
+            "Plugin Views → providers でこのアカウントの設定を開き、別の速度に変更してください。"
+        ),
         "provider.reason.disabled": "無効",
         "provider.reason.cooling": "クールダウン中",
         "provider.reason.reauth_required": "要再ログイン",
@@ -625,4 +641,27 @@ def format_routing_exhausted(
         lang=lang,
         summary=summary,
         details="; ".join(entries),
+    )
+
+
+_SERVICE_TIER_LABELS = {
+    "priority": "Fast",
+    "ultrafast": "Ultrafast",
+}
+
+
+def format_service_tier_unsupported(
+    account: str,
+    model: str,
+    service_tier: str,
+    *,
+    lang: str | None = None,
+) -> str:
+    """Format a localized error when an account's configured speed tier is rejected."""
+    return text(
+        "provider.service_tier_unsupported",
+        lang=lang,
+        account=account,
+        model=model,
+        tier=_SERVICE_TIER_LABELS.get(service_tier, service_tier),
     )

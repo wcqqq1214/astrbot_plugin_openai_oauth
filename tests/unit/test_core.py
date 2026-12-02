@@ -100,6 +100,49 @@ class AccountTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(store.ProviderDisabledError):
             account.ensure_inference_available("test")
 
+    async def test_registry_service_tier_defaults_validates_and_rolls_back(self):
+        source = {
+            "id": "test",
+            "type": "test",
+            "key": json.dumps(credentials()),
+            "credential_mode": "device_oauth",
+        }
+        config = Config(provider_sources=[source])
+        account = coordinator(config)
+        self.assertEqual(account.providers.service_tier("test"), "standard")
+        await account.providers.save_login(
+            "added", "Added", credentials(1), creating=True
+        )
+        self.assertEqual(account.providers.service_tier("added"), "standard")
+        self.assertEqual(account.source("added")["oauth_service_tier"], "standard")
+
+        for tier in ("priority", "ultrafast", "standard"):
+            await account.providers.edit("test", service_tier=tier)
+            self.assertEqual(account.providers.service_tier("test"), tier)
+            self.assertEqual(account.source("test")["oauth_service_tier"], tier)
+
+        await account.providers.edit("test", service_tier="ultrafast")
+        await account.providers.edit("test", name="Renamed", enabled=False)
+        self.assertEqual(account.providers.service_tier("test"), "ultrafast")
+
+        for invalid in (None, False, 1, "", "fast", "default", "flex", [], {}):
+            with self.assertRaises(store.CredentialSourceError) as ctx:
+                await account.providers.edit("test", service_tier=invalid)
+            self.assertEqual(ctx.exception.code, "invalid_request")
+        self.assertEqual(account.providers.service_tier("test"), "ultrafast")
+
+        async def fail_save():
+            self.assertEqual(account.providers.service_tier("test"), "ultrafast")
+            raise OSError("save failed")
+
+        with (
+            patch.object(config, "save_config_async", new=fail_save),
+            self.assertRaises(store.CredentialPersistenceError),
+        ):
+            await account.providers.edit("test", service_tier="priority")
+        self.assertEqual(account.providers.service_tier("test"), "ultrafast")
+        self.assertEqual(account.source("test")["oauth_service_tier"], "ultrafast")
+
     async def test_registry_migration_preserves_device_login(self):
         config = Config(
             provider_sources=[

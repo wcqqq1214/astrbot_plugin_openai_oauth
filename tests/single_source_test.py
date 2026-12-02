@@ -99,6 +99,7 @@ class SingleSourceTests(unittest.IsolatedAsyncioTestCase):
         await self.registry.migrate()
         device = self.registry.owned()[1]
         await self.registry.update_routing(device["id"])
+        await self.registry.edit(device["id"], service_tier="ultrafast")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cmd_config.json"
             path.write_text(json.dumps(self.conf))
@@ -111,6 +112,30 @@ class SingleSourceTests(unittest.IsolatedAsyncioTestCase):
                 ],
                 device["key"],
             )
+            self.assertEqual(
+                fixtures.store.find_source(reloaded, device["id"], "OpenAI Subscribe")[
+                    "oauth_service_tier"
+                ],
+                "ultrafast",
+            )
+
+    async def test_legacy_account_defaults_and_partial_update_preserves_service_tier(
+        self,
+    ):
+        await self.registry.migrate()
+        device = self.registry.owned()[1]
+        del device["oauth_service_tier"]
+        self.assertEqual(self.registry.service_tier(device["id"]), "standard")
+        self.assertEqual(
+            self.coordinator.account_view(device["id"])["service_tier"], "standard"
+        )
+        with request_context({"source_id": device["id"], "service_tier": "priority"}):
+            updated = payload(await fixtures.web_api._handle_provider_update())
+        self.assertEqual(updated["provider"]["service_tier"], "priority")
+        with request_context({"source_id": device["id"], "name": "Renamed"}):
+            preserved = payload(await fixtures.web_api._handle_provider_update())
+        self.assertEqual(preserved["provider"]["service_tier"], "priority")
+        self.assertEqual(self.registry.service_tier(device["id"]), "priority")
 
     async def test_loaded_models_follow_default_and_keep_explicit_preferences(self):
         await self.registry.migrate()

@@ -23,6 +23,23 @@ class EmptyImageFollowupError(EmptyModelOutputError):
     """An image was delivered, but its requested text is still missing."""
 
 
+class StreamEventError(RuntimeError):
+    """An upstream Responses SSE stream reported a failure event."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: Any = None,
+        param: Any = None,
+        body: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.param = param
+        self.body = body
+
+
 class CodexStreamMixin:
     """Stream parsing for a Responses provider talking to the Codex backend.
 
@@ -123,8 +140,21 @@ class CodexStreamMixin:
 
             if event_type == "error":
                 code = self._field(event, "code", "stream_error")
-                raise RuntimeError(
-                    f"Responses API stream failed: {code}. response_id={response_id}"
+                error_obj = self._field(event, "error")
+                raise StreamEventError(
+                    f"Responses API stream failed: {code}. response_id={response_id}",
+                    code=code,
+                    param=self._field(event, "param")
+                    or self._field(error_obj, "param"),
+                    body=(
+                        {"error": error_obj}
+                        if error_obj is not None
+                        else {
+                            "code": code,
+                            "param": self._field(event, "param"),
+                            "message": self._field(event, "message", ""),
+                        }
+                    ),
                 )
 
             if event_type in {"response.output_text.delta", "response.refusal.delta"}:
@@ -243,9 +273,23 @@ class CodexStreamMixin:
                 ):
                     error = self._field(event_response, "error")
                     code = self._field(error, "code", "unknown_error")
-                    raise RuntimeError(
+                    raise StreamEventError(
                         f"Responses API request failed: {code}. "
-                        f"response_id={response_id}"
+                        f"response_id={response_id}",
+                        code=code,
+                        param=self._field(error, "param"),
+                        body=(
+                            {
+                                "error": {
+                                    "code": code,
+                                    "param": self._field(error, "param"),
+                                    "type": self._field(error, "type"),
+                                    "message": self._field(error, "message", ""),
+                                }
+                            }
+                            if error is not None
+                            else None
+                        ),
                     )
                 final: LLMResponse | None = None
                 if event_response is not None:

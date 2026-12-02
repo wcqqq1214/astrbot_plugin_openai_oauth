@@ -94,7 +94,7 @@ let updateHandler = null;
 let listCalls = 0;
 let listGate = null;
 let deviceUsage = {windows: [{label_seconds: 604800, used_percent: 60}]};
-const editable = ["name", "enabled", "routing_mode"];
+const editable = ["name", "enabled", "routing_mode", "service_tier"];
 let initialLocale = "zh-CN";
 const bridge = {
   ready: async () => ({ locale: initialLocale }),
@@ -425,8 +425,10 @@ const deferred = () => {
 };
 const settingsBox = ids.get("settings-dialog");
 const nameInput = ids.get("settings-name");
+const speedSelect = ids.get("settings-speed");
 const saveButton = ids.get("settings-save");
 const typeName = (value) => { nameInput.value = value; nameInput.handlers.input(); };
+const selectSpeed = (value) => { speedSelect.value = value; speedSelect.handlers.change(); };
 const openSettings = async (name) => { await click(gearFor(name)); assert.equal(settingsBox.open, true); };
 const escape = () => settingsBox.handlers.cancel({ preventDefault() {} });
 
@@ -467,13 +469,15 @@ account.status = "ready";
 device.status = "ready";
 await page.queryUsage();
 
-// Legacy sources without the new fields read as enabled and fixed.
+// Legacy sources without the new fields read as enabled, fixed, and standard speed.
 assert.equal(switchFor("本地 Codex").attributes.role, "switch");
 assert.equal(checked("本地 Codex"), "true");
 assert.equal(checked("工作"), "true");
 await openSettings("本地 Codex");
 assert.equal(ids.get("settings-routing-fixed").attributes["aria-pressed"], "true");
 assert.match(read("settings-routing-help"), /仅使用此账号/);
+assert.equal(speedSelect.value, "standard");
+assert.match(read("settings-speed-help"), /通过此账号发送的 Codex 对话请求使用此速度档位/);
 await click(ids.get("settings-cancel"));
 
 // Local Codex can be disabled; only the changed field is sent and the
@@ -714,6 +718,30 @@ assert.equal(settingsBox.open, false);
 assert.doesNotMatch(visibleText(rowFor("Newer device")), /自动回退/);
 assert.match(read("notice-text"), /不会自动切换账号/, "the notice must use the confirmed mode after pending state is removed");
 updateHandler = null;
+
+// Speed tier saves alone, survives reopening, and is preserved on unrelated updates.
+await openSettings("Newer device");
+assert.equal(speedSelect.value, "standard");
+selectSpeed("priority");
+assert.equal(saveButton.disabled, false);
+selectSpeed("standard");
+assert.equal(saveButton.disabled, true, "returning speed to baseline clears dirty state");
+selectSpeed("ultrafast");
+await click(saveButton);
+assert.deepEqual({...providerUpdates.at(-1)}, {source_id: "device", service_tier: "ultrafast"});
+assert.equal(settingsBox.open, false);
+await openSettings("Newer device");
+assert.equal(speedSelect.value, "ultrafast");
+typeName("Speed Kept");
+await click(saveButton);
+assert.deepEqual({...providerUpdates.at(-1)}, {source_id: "device", name: "Speed Kept"});
+assert.equal(device.service_tier, "ultrafast");
+await openSettings("Speed Kept");
+assert.equal(speedSelect.value, "ultrafast");
+await click(ids.get("settings-cancel"));
+delete device.service_tier;
+device.name = "Newer device";
+await page.queryUsage();
 
 // A delayed recovery read cannot resurrect a provider deleted in the meantime.
 const delayedRecovery = deferred();
@@ -1636,6 +1664,11 @@ for (const [locale, key, localName] of cases) {
     assert.equal(document.documentElement.lang, otherLocale);
     assert.equal(translated.rowNodes.get("p0").main.getAttribute("aria-expanded"), "true");
     assert.equal(read("settings-routing-help"), translated.strings[otherKey].routingFixedHelp);
+    assert.equal(read("settings-speed-label"), translated.strings[otherKey].speedLabel);
+    assert.equal(read("settings-speed-standard"), translated.strings[otherKey].speedStandard);
+    assert.equal(read("settings-speed-priority"), translated.strings[otherKey].speedPriority);
+    assert.equal(read("settings-speed-ultrafast"), translated.strings[otherKey].speedUltrafast);
+    assert.equal(read("settings-speed-help"), translated.strings[otherKey].speedHelp);
   }
   typeName("My Custom 名称");
   contextHandler({locale});

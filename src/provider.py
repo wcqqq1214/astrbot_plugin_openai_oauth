@@ -54,6 +54,7 @@ from .credential_store import (
     CredentialSourceError,
     ProviderDisabledError,
     ReauthenticationRequiredError,
+    ServiceTierUnsupportedError,
     parse_credentials,
 )
 from .oauth import (
@@ -101,6 +102,10 @@ def _localize_provider_error(
         return None
     if isinstance(exc, HookCompatibilityError):
         return messages.text("usage.incompatible", lang=lang)
+    if isinstance(exc, ServiceTierUnsupportedError):
+        return messages.format_service_tier_unsupported(
+            exc.account_name, exc.model, exc.service_tier, lang=lang
+        )
     if isinstance(exc, RoutingExhaustedError):
         return messages.format_routing_exhausted(exc.reason, exc.failures, lang=lang)
     if isinstance(exc, ProviderDisabledError):
@@ -408,6 +413,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         request_max_retries: int | None = None,
         conversation_id: str | None = None,
         session_effort: str | None = None,
+        service_tier: str | None = None,
         reply_language: str | None = None,
         before_attempt: Callable[[], None] | None = None,
         on_stream_open: Callable[[], None] | None = None,
@@ -416,6 +422,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         """Stream one request shaped for the Codex backend, retrying only
         temporary failures that happen before any output. The final response is
         built by ``CodexStreamMixin`` from the stream's completed output items."""
+        payloads = deepcopy(payloads)
         image_only_completion = image_generation.delivered_image_only(payloads["input"])
         extra_body: dict[str, Any] = {}
         custom_extra_body = self.provider_config.get("custom_extra_body", {})
@@ -464,6 +471,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 extra_body[key] = payloads.pop(key)
 
         codex_request.drop_unsupported_params(payloads, extra_body)
+        codex_request.apply_service_tier(payloads, extra_body, service_tier)
         codex_request.default_tool_strict(payloads, extra_body)
         effective_session_effort = effort.normalize_effort(session_effort)
         supported = oauth.supported_efforts(payloads.get("model"))
@@ -513,9 +521,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         @asynccontextmanager
         async def open_stream():
             stream = await request_client.responses.create(
-                **payloads,
+                **deepcopy(payloads),
                 stream=True,
-                extra_body=extra_body,
+                extra_body=deepcopy(extra_body),
                 **({"extra_headers": session_headers} if session_headers else {}),
             )
             try:
@@ -835,6 +843,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             coordinator.ensure_inference_available(source_id)
             snapshot = await coordinator.get_snapshot(source_id)
             coordinator.ensure_inference_available(source_id)
+            service_tier = coordinator.providers.service_tier(source_id)
             identity = snapshot.account_id or snapshot.access_token
             if seen is not None and identity != selected_identity:
                 if identity in seen:
@@ -867,6 +876,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                             tools,
                             request_max_retries=request_max_retries,
                             session_effort=session_effort,
+                            service_tier=service_tier,
                             conversation_id=conversation_id,
                             before_attempt=guard,
                             on_stream_open=on_stream_open,
@@ -892,6 +902,33 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 if error_kind == "usage_limit":
                     cooldown_error = await self._subscription_cooldown_error(snapshot)
                     raise cooldown_error from exc
+                if not emitted_chunk and oauth.is_service_tier_rejection(
+                    exc, service_tier
+                ):
+                    try:
+                        account_name = str(
+                            coordinator.source(source_id).get("name") or source_id
+                        )
+                    except CredentialError:
+                        account_name = source_id
+                    custom_extra_body = getattr(self, "provider_config", {}).get(
+                        "custom_extra_body"
+                    )
+                    effective_model = (
+                        (
+                            custom_extra_body.get("model")
+                            if isinstance(custom_extra_body, dict)
+                            else None
+                        )
+                        or base_payloads.get("model")
+                        or (self.get_model() if hasattr(self, "get_model") else "")
+                        or "unknown"
+                    )
+                    raise ServiceTierUnsupportedError(
+                        account_name=account_name,
+                        model=str(effective_model),
+                        service_tier=service_tier,
+                    ) from None
                 if (
                     error_kind == "credential"
                     and retry_after_credential_error
