@@ -168,7 +168,9 @@ class OpenAI_OAuth_Plugin(Star):
         )
 
     @filter.llm_tool(name=image_generation.EDIT_TOOL_NAME)
-    async def codex_edit_image(self, event: AstrMessageEvent, prompt: str) -> str:
+    async def codex_edit_image(
+        self, event: AstrMessageEvent, prompt: str, image_only: bool = False
+    ) -> str:
         """Edit an image only when the user asks to change it.
 
         Use the current attachment first. In ChatUI, a follow-up such as
@@ -180,8 +182,11 @@ class OpenAI_OAuth_Plugin(Star):
 
         Args:
             prompt(string): Describe the requested changes and what to preserve. The plugin supplies the attachment.
+            image_only(boolean): Always specify whether the edited image fulfills the entire request. Use false if the user also asks for text.
         """
-        return await self._run_image_tool(event, prompt, edit=True)
+        return await self._run_image_tool(
+            event, prompt, edit=True, image_only=image_only
+        )
 
     async def _run_image_tool(
         self,
@@ -208,12 +213,7 @@ class OpenAI_OAuth_Plugin(Star):
             if error:
                 return error
             deliveries = image_generation.turn_deliveries.get()
-            if (
-                not edit
-                and invocation
-                and invocation.call_id
-                and deliveries is not None
-            ):
+            if invocation and invocation.call_id and deliveries is not None:
                 deliveries[invocation.call_id] = image_only is True
                 if not image_only:
                     return messages.text("image.continue_reply")

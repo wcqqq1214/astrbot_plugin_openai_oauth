@@ -437,12 +437,20 @@ class RoutingTests(RoutingFixture):
         await self.collect()
         star, event = await self.image_entrypoints()
         star.context.get_registered_star = lambda _: star
-        tool = copy(llm_tools.get_func(image_generation.TOOL_NAME))
-        tool.handler = star.codex_generate_image
+        event.get_messages = lambda: [plugin.Image.fromBytes(sample_png("red"))]
         self.addCleanup(runtime.astrbot_image_bridge.install(runtime.PROVIDER_TYPE))
         runner = ToolLoopAgentRunner()
-        for image_only, delivered in ((True, True), (True, False), (False, True)):
-            with self.subTest(image_only=image_only, delivered=delivered):
+        for tool_name, image_only, delivered in (
+            (image_generation.TOOL_NAME, True, True),
+            (image_generation.TOOL_NAME, True, False),
+            (image_generation.TOOL_NAME, False, True),
+            (image_generation.EDIT_TOOL_NAME, True, True),
+        ):
+            with self.subTest(
+                tool=tool_name, image_only=image_only, delivered=delivered
+            ):
+                tool = copy(llm_tools.get_func(tool_name))
+                tool.handler = getattr(star, tool_name)
                 self.requests.clear()
                 event.send.reset_mock()
                 event.send.side_effect = (
@@ -475,7 +483,7 @@ class RoutingTests(RoutingFixture):
                 await runner.reset(
                     self.provider,
                     ProviderRequest(
-                        prompt="Draw the harbor", func_tool=ToolSet(tools=[tool])
+                        prompt="Make the harbor blue", func_tool=ToolSet(tools=[tool])
                     ),
                     context,
                     FunctionToolExecutor(),
@@ -486,7 +494,12 @@ class RoutingTests(RoutingFixture):
                         pass
                 event.send.assert_awaited_once()
                 self.assertTrue(runner.done())
-                expected = ["responses", "generations", "responses"]
+                endpoint = (
+                    "edits"
+                    if tool_name == image_generation.EDIT_TOOL_NAME
+                    else "generations"
+                )
+                expected = ["responses", endpoint, "responses"]
                 if not (image_only and delivered):
                     expected.append("responses")
                 self.assertEqual(
@@ -747,7 +760,9 @@ class RoutingTests(RoutingFixture):
         self.assertEqual(payload["tool_choice"], "auto")
         [tool] = payload["tools"]
         self.assertEqual(tool["name"], image_generation.EDIT_TOOL_NAME)
-        self.assertEqual(set(tool["parameters"]["properties"]), {"prompt"})
+        self.assertEqual(
+            set(tool["parameters"]["properties"]), {"prompt", "image_only"}
+        )
         event.send.assert_not_awaited()
 
     async def test_image_uses_actual_chat_account_even_after_refresh_or_refusal(self):

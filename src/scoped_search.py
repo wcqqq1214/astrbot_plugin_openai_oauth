@@ -64,10 +64,9 @@ def routing_instructions(tools: list[dict]) -> str:
     if search is not None and search.called:
         return (
             "This lookup is complete. Reply from its tool result; if empty or unsuccessful, "
-            "say so. A status line followed by image results means AstrBot handled the link list. "
-            "Refer to a source page only when that photo has a source_url. For requested descriptions, "
-            "use the supplied captions and refer to the photos by number "
-            "or title without repeating links. Otherwise briefly acknowledge finding the images. "
+            "say so. For image results, include the requested original-image links and any supplied "
+            "source-page links once. Base descriptions on the supplied captions. "
+            "If the tool already sent the links, just acknowledge delivery. "
             "For web results, cite only returned sources. Only take another action, including generating an image, "
             "if the current user message explicitly requested that additional action."
         )
@@ -346,7 +345,9 @@ class ScopedSearchTool(FunctionTool):
                     "search.no_verified_recent", lang=lang, days=recency_days
                 )
             return messages.text("search.empty", lang=lang)
-        if not getattr(context.context, "send_to_user", True):
+        if not getattr(context.context, "send_to_user", True) or (
+            images and not image_links_only
+        ):
             return json.dumps(hits, ensure_ascii=False)
         if images:
             platform = event.get_platform_name()
@@ -362,7 +363,7 @@ class ScopedSearchTool(FunctionTool):
                 rows.append("\n".join(filter(None, [hit.get("title"), *links])))
             await event.send(MessageChain().message("\n\n".join(rows)))
             confirmation = messages.text("search.images_found", lang=lang)
-            if image_links_only is True and invocation.call_id:
+            if invocation.call_id:
                 self.links_only_delivery = (invocation, confirmation)
             return f"{confirmation}\n\n{json.dumps(hits, ensure_ascii=False)}"
         chat = chatui_citations.active_chat_run(event)

@@ -178,8 +178,13 @@ def install(provider_type: str):
     from astrbot.core.agent.tool import ToolSet
 
     from . import runtime
+    from .image_generation import (
+        EDIT_TOOL_NAME,
+        ToolInvocation,
+        tool_invocation,
+        turn_deliveries,
+    )
     from .image_generation import TOOL_NAME as IMAGE_TOOL_NAME
-    from .image_generation import ToolInvocation, tool_invocation, turn_deliveries
     from .scoped_search import TOOL_NAME, ScopedSearchTool, current_search
 
     state = getattr(ToolLoopAgentRunner, _STATE_ATTR, None)
@@ -359,7 +364,8 @@ def install(provider_type: str):
                 binding,
                 runner.run_context.tool_call_timeout,
                 response.tools_call_ids[0]
-                if response.tools_call_name in ([IMAGE_TOOL_NAME], [TOOL_NAME])
+                if response.tools_call_name
+                in ([IMAGE_TOOL_NAME], [EDIT_TOOL_NAME], [TOOL_NAME])
                 and response.tools_call_ids
                 else None,
             )

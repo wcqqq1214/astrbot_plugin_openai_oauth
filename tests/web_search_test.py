@@ -1120,11 +1120,10 @@ class ScopedSearchTests(RoutingFixture):
             401,
             httpx.Response(200, json={"output": output, "results": []}),
         )
-        delivered = self.event.send.await_args.args[0].chain[0].text
-        confirmation = provider_module.messages.text("search.images_found")
-        receipt, contents = result.split("\n\n", 1)
-        self.assertEqual(receipt, confirmation)
-        river, quay, pier = json.loads(contents)
+        self.event.send.assert_not_awaited()
+        river, quay, pier = json.loads(result)
+        self.assertEqual(river["image_url"], "https://cdn.example/river.svg#night")
+        self.assertEqual(river["source_url"], "https://photos.example/night")
         self.assertEqual(river["caption"], "River at night\nLights.")
         self.assertEqual(
             quay["caption"],
@@ -1132,14 +1131,6 @@ class ScopedSearchTests(RoutingFixture):
         )
         self.assertEqual(quay["image_url"], "https://cdn.example/quay.jpg")
         self.assertNotIn("source_url", pier)
-        self.assertEqual(
-            delivered.split("\n\n"),
-            [
-                "River at night\n[原图](https://cdn.example/river.svg#night)\n[来源网页](https://photos.example/night)",
-                "Quay\n[原图](https://cdn.example/quay.jpg)\n[来源网页](https://photos.example/quay)",
-                "Pier\n[原图](https://cdn.example/pier.jpg)",
-            ],
-        )
         self.assertEqual(
             self.requested(), ["local", "other", "other", "other", "other"]
         )

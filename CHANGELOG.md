@@ -9,12 +9,12 @@
 
 ### 修复
 
-- 纯搜图只列一次原图和来源页链接，通过 AstrBot 发送后简短回复。若还要求介绍照片，机器人会参考上游图注继续回答。
+- 纯搜图由 AstrBot 发送原图与来源页。若还要求介绍照片，机器人会把链接和基于图注的说明合并在同一条回复中。
 - 搜索过程中追加新问题时，可以继续搜索。中文冒号后的裸网址与相邻引用指向同一页时只展示一次。
 - 限定搜索保留指定的完整域名，搜索后仍可调用网页提取等独立工具。支持行内链接的 Bot 平台会省去来源区中与正文重复的网址。
 - 普通网页搜索、已有图片和限定范围的搜索由模型在首轮选择，支持更多自然语言表达。
 - 限定最近天数时，只展示上游发布时间能确认在范围内的结果。只有抓取时间的页面不会被列为近期更新。
-- 仅要求画图时，图片送达后遇到空正文会正常结束。若还要求解释构图，机器人会继续给出文字回复。
+- 仅要求画图或改图时，图片送达后遇到空正文会正常结束。若还要求解释构图或改动，机器人会继续给出文字回复。
 
 ### Added
 
@@ -23,19 +23,19 @@
 
 ### Fixed
 
-- Send original-image and source-page links once through AstrBot, then give a brief reply. Use upstream captions when the user also asks about the photos.
+- Send links-only image search results through AstrBot. When the user also requests descriptions, include the original-image and source-page links alongside the caption-based descriptions in a single reply.
 - Allow a new search when the user adds a follow-up during a lookup. Collapse a bare URL after a Chinese colon when the adjacent citation links to the same page.
 - Preserve the requested hostname in scoped searches and keep tools such as page extraction available afterward. On bot platforms with inline links, omit source URLs already visible in the answer.
 - Let the model choose native web search or image and scoped search on the first request across differently phrased prompts.
 - For searches limited to the last N days, only include results whose reported publication age fits the window. A recent crawl alone no longer qualifies a page.
-- Finish an image-only request when the picture has been delivered and the model returns no text. Continue the reply when the user also asks for a composition explanation.
+- Finish image-only generation and editing requests when the picture has been delivered and the model returns no text. Continue the reply when the user also asks for an explanation.
 
 ## [v2.8.0] - 2026-11-28
 
 ### 新增
 
 - 支持使用本轮聊天的订阅账号编辑同一条消息中的一张参考图。ChatUI 也可直接继续编辑同一会话中机器人最近发的图片，中间的文字回复会被跳过，本条消息的附件优先。只询问图片内容时仍以文字回答。
-- Providers 页面可直接切换 GPT Image，与插件设置共用同一开关。ChatUI 在生成期间显示加载提示，并在图片传输时显示下载进度。
+- Providers 页面可直接切换 GPT Image，与插件设置共用同一开关。ChatUI 在图片生成和加载期间显示动画，图片加载完成后即可点击放大。
 
 ### 修复
 
@@ -45,7 +45,7 @@
 ### Added
 
 - Edit one reference image with the subscription account serving the chat turn. In ChatUI, follow up to edit the most recent image the assistant sent in the same chat, even after intervening text replies. A new attachment takes priority. Questions about the image still receive a text answer.
-- The Providers page now shares the GPT Image toggle with plugin settings. ChatUI shows a loading indicator during generation and download progress as the image arrives.
+- The Providers page now shares the GPT Image toggle with plugin settings. ChatUI shows a loading animation until the image is ready. Click the image to enlarge it.
 
 ### Fixed
 
