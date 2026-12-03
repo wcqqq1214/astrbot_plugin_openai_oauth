@@ -163,4 +163,6 @@ Set `proxy` on the **OpenAI Subscribe** source, or configure `HTTP_PROXY` / `HTT
 
 See the [development guide](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/development.md) for testing and release workflows, and the [API guide](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/provider-routing-api.md) for routing rules and WebUI endpoints.
 
+Parts of this plugin were informed by [yetone/magpie](https://github.com/yetone/magpie).
+
 Licensed under [AGPL-3.0](LICENSE).

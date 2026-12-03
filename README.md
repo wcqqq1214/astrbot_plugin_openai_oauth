@@ -163,4 +163,6 @@
 
 测试与发布流程见[开发说明](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/development.md)，路由规则与 WebUI 接口见[接口说明](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/provider-routing-api.md)。
 
+部分实现参考了 [yetone/magpie](https://github.com/yetone/magpie)，在此致谢。
+
 本项目采用 [AGPL-3.0](LICENSE) 许可证。
