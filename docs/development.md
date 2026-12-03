@@ -7,11 +7,11 @@
 - `runtime.py`: shared configuration, compatibility validation, and credential coordinator setup.
 - `provider.py`: AstrBot provider adapter, retry handling, account routing, and stream orchestration.
 - `codex_request.py`, `codex_stream.py`, `transport_pool.py`: stateless Responses request shaping, SSE stream parsing, and per-account HTTP transport pooling.
-- `codex_search.py`, `chatui_citations.py`, `bot_citations.py`: native `web_search` call tracking, ChatUI inline source cards and duplicate-link collapsing, and platform-adaptive bot citations (inline links, action-row buttons, or trailing source lists).
+- `codex_search.py`, `scoped_search.py`, `chatui_citations.py`, `bot_citations.py`: native `web_search` call tracking, image search and per-query search filters, ChatUI inline source cards, image-generation loading indicator, duplicate-link collapsing, and platform-adaptive bot citations (inline links, action-row buttons, or trailing source lists).
 - `oauth.py`, `login.py`: OAuth constants/requests, background npm Codex CLI version discovery, device-login sessions, and task cleanup.
 - `web_api.py`: authenticated WebUI endpoints under `/astrbot_plugin_openai_oauth/`.
 - `usage.py`, `effort.py`, `messages.py`: allowance queries and passive response quota windows, per-session reasoning overrides, and localized chat replies.
-- `image_generation.py`, `image_input.py`, `astrbot_image_bridge.py`: GPT Image generation, oversized input image resizing, and optional AstrBot image hooks.
+- `image_generation.py`, `image_input.py`, `chatui_images.py`, `astrbot_image_bridge.py`: GPT Image generation and reference image editing (`codex_edit_image`), oversized input image resizing, ChatUI image attachment/edit continuity, and optional AstrBot image hooks.
 - `credential_store.py`, `credential_seal.py`, `local_codex.py`, `provider_registry.py`, `provider_routing.py`: credential coordination, Fernet sealing, local Codex sync, account registry/migration, and routing budgets.
 - `source_editor.py`, `model_editor.py`: AstrBot source-write guard and model-account selector hooks.
 

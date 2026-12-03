@@ -1,6 +1,6 @@
 # Provider controls and routing API
 
-Reference for the single-source config layout, WebUI API endpoints, enable/disable behavior, native web search toggle, and automatic fallback routing in `astrbot_plugin_openai_oauth`.
+Reference for the single-source config layout, WebUI API endpoints, enable/disable behavior, feature toggles (`native_web_search`, `image_enabled`), per-account `service_tier`, and automatic fallback routing in `astrbot_plugin_openai_oauth`.
 
 All endpoints are mounted under `/astrbot_plugin_openai_oauth/` using AstrBot's authenticated, same-origin dashboard bridge (API-key sessions are rejected). They never accept or return raw OAuth credentials, and all responses set `Cache-Control: no-store`.
 
@@ -27,7 +27,7 @@ AstrBot stores a single provider source whose ID and type are both `OpenAI Subsc
 - `oauth_routing`: holds `default_account_id`, `native_web_search` (boolean, defaults to `false`), and a legacy `models` map (`model_id -> account_id`).
 - Gateway `key` stays empty; per-request credentials resolve from the chosen account immediately before dispatch.
 
-Subscription models also expose `oauth_account_id` in AstrBot's model editor (`""` follows default; an account ID pins the model). When present, `oauth_account_id` overrides `oauth_routing.models`; the routing API reads both and keeps `oauth_account_id` synchronized on writes. The default-account badge is always shown in the plugin account list, while the "Set as default account" action in the settings menu and the model-editor selector are hidden when fewer than two accounts exist.
+Subscription models also expose `oauth_account_id` in AstrBot's model editor (`""` follows default; an account ID pins the model). When present, `oauth_account_id` overrides `oauth_routing.models`; the routing API reads both and keeps `oauth_account_id` synchronized on writes. The default-account badge is always shown in the plugin account list, while the "Set as default" action in the settings menu and the model-editor selector are hidden when fewer than two accounts exist.
 
 Each device account's `key` is sealed at rest as an `enc:v1:` Fernet token using `credential.key` in the plugin data directory (or `OPENAI_OAUTH_CREDENTIAL_KEY_FILE`). Plaintext credentials from older versions are sealed once at startup.
 
@@ -70,7 +70,7 @@ The plugin guards `ProviderConfigService.upsert_provider_source` for `OpenAI Sub
 `POST settings/update`:
 
 - Toggle native web search: `{"native_web_search": true}` (must be a JSON boolean; returns `{ "status": "success", "settings": { "native_web_search": true } }`).
-- Toggle GPT Image generation with `{"image_enabled": true}`. The endpoint saves the standard AstrBot plugin setting and returns `{ "status": "success", "settings": { "image_enabled": true } }`. This setting defaults to `false` and controls both `codex_generate_image` and `/draw`.
+- Toggle GPT Image generation with `{"image_enabled": true}`. The endpoint saves the standard AstrBot plugin setting and returns `{ "status": "success", "settings": { "image_enabled": true } }`. This setting defaults to `false` and controls `codex_generate_image`, `codex_edit_image`, and `/draw`.
 
 Success returns HTTP 200. Invalid payloads return HTTP 400 without changing config. Error responses always use `{ "status": "error", "message": "<code>" }` (translated by `pages/providers/strings.js`).
 
@@ -86,7 +86,15 @@ Account objects returned by `providers/list`, `providers/update`, and `account/s
 {"source_id": "OpenAI Subscribe", "enabled": false}
 ```
 
-`enabled` must be a JSON boolean (`null`, numbers, strings, and unknown keys return HTTP 400); `name` requires 1–80 non-whitespace characters; `service_tier` accepts `"standard"` (default, omits `service_tier` from outbound Codex chat requests), `"priority"` (Fast), or `"ultrafast"` (Ultrafast). Omitting `service_tier` in a partial update preserves the existing value. For `"priority"` and `"ultrafast"`, the plugin resolves the outbound tier per request from the active account's `/codex/models` `service_tiers[].id` capability list (`Ultrafast → Fast → Standard`), distinguishing known-empty `service_tiers: []` (omits `service_tier`) from missing/unknown catalog data (keeps the configured tier) without mutating saved config. The first accelerated request fetches the active account’s catalog if it has not already been loaded. Faster tiers may increase quota consumption. HTTP 200 response:
+Validation and `service_tier` rules:
+
+- `enabled` must be a JSON boolean (`null`, numbers, strings, and unknown keys return HTTP 400).
+- `name` requires 1–80 non-whitespace characters.
+- `service_tier` accepts `"standard"` (default, omits `service_tier` from outbound Codex chat requests), `"priority"` (Fast), or `"ultrafast"` (Ultrafast). Omitting `service_tier` in a partial update preserves the existing value.
+- For `"priority"` and `"ultrafast"`, the plugin resolves the outbound tier per request from the active account's `/codex/models` `service_tiers[].id` capability list (`Ultrafast → Fast → Standard`) without mutating saved config: known-empty `service_tiers: []` omits `service_tier`, while missing/unknown catalog data keeps the configured tier.
+- The first accelerated request fetches the active account’s catalog if it has not already been loaded. Faster tiers may increase quota consumption.
+
+HTTP 200 response:
 
 ```json
 {
@@ -140,7 +148,13 @@ Candidate order is resolved at request start, and `enabled` + health are re-chec
 
 ### Transport, headers, and budgets
 
-Fallback keeps the same model and base body while resolving per-account `service_tier` (stored internally as `oauth_service_tier`) and isolating credentials, `chatgpt-account-id`, `proxy`, `originator`, `User-Agent`, and pooled HTTP transports (replaced when account or proxy changes so cookies never cross accounts). Preferred-account custom headers and `service_tier` do not carry into fallback accounts: inherited headers re-read for the chosen account, gateway headers apply across accounts, `service_tier` is re-applied from the chosen account (overriding any `service_tier` in model `custom_extra_body` without mutating it), and auth/identity headers come from the active snapshot.
+Fallback keeps the same model and base body while resolving per-account `service_tier` (stored internally as `oauth_service_tier`) and isolating credentials, `chatgpt-account-id`, `proxy`, `originator`, `User-Agent`, and pooled HTTP transports (replaced when account or proxy changes so cookies never cross accounts).
+
+Preferred-account overrides do not leak across fallback candidates:
+
+- Inherited headers are re-read for the chosen account, and gateway headers apply across accounts.
+- `service_tier` is re-applied from the chosen account's setting and catalog, overriding any `service_tier` in model `custom_extra_body` without mutating it.
+- Auth and identity headers always come from the active account snapshot.
 
 In `auto` mode, `request_max_retries` (AstrBot default `5`) caps **all inference HTTP attempts** across the request (max 2 attempts per temporary-retry batch; token refreshes do not reset it). Control-plane calls sit outside that counter under a 120s startup deadline, which clears once a response stream opens (allowing long reasoning before the first delta); if a stream fails pre-output, the next candidate gets a fresh 120s window. `fixed` mode keeps its normal per-source retry policy.
 

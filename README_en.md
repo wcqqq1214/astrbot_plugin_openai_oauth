@@ -68,9 +68,9 @@ Manage all accounts under **Plugin Views → providers**:
 
 - **Check quotas**: Click any account row to expand its quota windows (multiple rows can stay open and auto-refresh every 30 seconds while visible).
 - **Edit or disable**: Click the gear icon to rename an account, change routing, set response speed, or reauthorize/remove device-code accounts. Use the toggle on the right to enable or disable an account.
-- **Response speed**: Use the **Response speed** selector in the gear menu to set a per-account preferred tier: **Standard** (default, omits `service_tier`), **Fast** (`priority`), or **Ultrafast** (`ultrafast`). The plugin adapts per request using that account's model catalog in `Ultrafast → Fast → Standard` order when a model does not list the higher tier, and keeps the selected tier if the catalog is unknown (without altering saved account settings; faster tiers may increase quota usage). This setting is the sole effective source of `service_tier` for Codex chat requests, overriding any `service_tier` in a legacy model's custom request body while preserving model configs and `reasoning.effort` / `/effort`. If upstream explicitly rejects the sent tier, the plugin surfaces an error without retrying at a lower tier or switching accounts.
+- **Response speed**: Use **Response speed** in the gear menu to set a preferred speed per account (**Standard** / **Fast** / **Ultrafast**). It automatically steps down when a model doesn't support a higher tier; faster tiers may increase quota usage.
 - **Default account & model bindings**: With multiple accounts, use the gear menu to **Set as default**, or bind individual models to a specific account under **Account** in AstrBot's model settings.
-- **Automatic fallback**: Switch routing to **Automatic fallback** in the gear menu to try other enabled accounts in list order when the current account hits a quota limit, login expiry, or transient network error (applying the selected fallback account's own response speed). Once a reply starts streaming text or tool calls, it will not switch mid-turn.
+- **Automatic fallback**: Switch routing to **Automatic fallback** in the gear menu to try other enabled accounts in list order when the current account hits a quota limit, login expiry, or transient network error. Once a reply starts streaming text or tool calls, it will not switch mid-turn.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/wcqqq1214/astrbot_plugin_openai_oauth/main/images/providers-overview-en.webp" alt="Account quota panels">
@@ -102,7 +102,7 @@ Enable **Native web search** under **Plugin Views → providers** (off by defaul
 
 - **Citations**: ChatUI shows search queries, clickable inline citation cards, and a **Sources** summary. Bot platforms show numbered markers (`〔1〕`) with links or source buttons.
 - **Image search & scoping**: Use natural language to search for web images or narrow search scope:
-  - *"Find a few night photos of Tokyo Tower or Times Square in New York"* (returns original image links and source pages, whereas *"Draw Tokyo Tower at night"* uses GPT Image generation)
+  - *"Find a few night photos of Tokyo Tower"* (returns original image links and source pages, whereas *"Draw Tokyo Tower at night"* uses GPT Image generation)
   - *"Only search docs.python.org for the official pathlib documentation"*
   - *"Find Python updates from the last 7 days and exclude example.com"*
 
