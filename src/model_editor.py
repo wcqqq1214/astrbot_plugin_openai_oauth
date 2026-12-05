@@ -6,6 +6,14 @@ from inspect import signature
 
 FIELD = "oauth_account_id"
 _ORIGINAL = "_openai_subscribe_model_original"
+_OWNER = "_openai_subscribe_model_hook_owner"
+
+
+def own_original(current):
+    """Unwrap this plugin's own wrapper, not a marker another plugin copied."""
+    if current is None or getattr(current, _OWNER, None) is not current:
+        return current
+    return getattr(current, _ORIGINAL)
 
 
 def install(coordinator):
@@ -13,6 +21,7 @@ def install(coordinator):
 
     originals = {}
     wrappers = {}
+    active = True
 
     def owned(model):
         return model.get("provider_source_id") == coordinator.default_source_id
@@ -24,15 +33,11 @@ def install(coordinator):
                 coordinator.providers.routing().get("models", {}).get(model["id"], ""),
             )
 
-    original_schema = getattr(
-        ProviderConfigService.get_provider_schema,
-        _ORIGINAL,
-        ProviderConfigService.get_provider_schema,
-    )
+    original_schema = own_original(ProviderConfigService.get_provider_schema)
 
     def schema(service):
         result = original_schema(service)
-        if service.config is not coordinator.config():
+        if not active or service.config is not coordinator.config():
             return result
         result = deepcopy(result)
         accounts = coordinator.providers.owned()
@@ -54,14 +59,13 @@ def install(coordinator):
     originals["get_provider_schema"] = original_schema
 
     for name in ("create_provider", "update_provider"):
-        original = getattr(ProviderConfigService, name)
-        original = getattr(original, _ORIGINAL, original)
+        original = own_original(getattr(ProviderConfigService, name))
         originals[name] = original
 
         def wrap(original, name):
             @wraps(original)
             async def save(service, *args, **kwargs):
-                if service.config is not coordinator.config():
+                if not active or service.config is not coordinator.config():
                     return await original(service, *args, **kwargs)
                 bound = signature(original).bind(service, *args, **kwargs)
                 config = bound.arguments["config"]
@@ -96,9 +100,14 @@ def install(coordinator):
 
     for name, wrapper in wrappers.items():
         setattr(wrapper, _ORIGINAL, originals[name])
+        setattr(wrapper, _OWNER, wrapper)
         setattr(ProviderConfigService, name, wrapper)
 
     def remove():
+        nonlocal active
+        # A plugin that wrapped these hooks later keeps them in the call chain,
+        # so retire each wrapper in place instead of relying on the attribute.
+        active = False
         for name, wrapper in wrappers.items():
             if getattr(ProviderConfigService, name) is wrapper:
                 setattr(ProviderConfigService, name, originals[name])

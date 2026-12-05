@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### 修复
+
+- 与其他同样包装 `ProviderConfigService` 的插件共存时，单独卸载本插件不再残留旧回调。即使本插件的包装已位于调用链内部，卸载后也只做转发，不再执行来源写入保护、模型 schema 装饰与模型保存回调；重载后只执行一份当前回调，不会重复加锁或死锁。
+- 重载时只解包本插件自己的包装，不会绕过用普通 `@wraps` 包装并继承了本插件标记的其他插件。
+
+### Fixed
+
+- Uninstalling this plugin no longer leaves stale callbacks when another plugin wraps the same `ProviderConfigService` methods. A wrapper that stays inside the call chain only forwards calls, so source write protection, model schema decoration and model save callbacks stop running, and a reload runs exactly one current callback without double locking or deadlocking.
+- A reload now unwraps only this plugin's own wrapper, so a plugin that wraps the same hooks with a plain `@wraps` and inherits the marker is no longer bypassed.
+
 ## [v2.9.0] - 2026-12-03
 
 ### 新增
