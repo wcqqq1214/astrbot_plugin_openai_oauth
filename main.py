@@ -36,7 +36,33 @@ from .src.provider import ProviderOpenAICodex
 
 __all__ = ["OpenAI_OAuth_Plugin", "ProviderOpenAICodex"]
 
+PLUGIN_NAME = "astrbot_plugin_openai_oauth"
+PROVIDERS_VIEW = "providers"
+PROVIDERS_VIEW_ICON = "pages/providers/icons/codex-color.svg"
+
 MAX_IMAGE_PROMPT_LENGTH = 32_000
+
+
+def apply_providers_view_icon(context: Context) -> None:
+    """Give the Providers view its sidebar icon on hosts that support one.
+
+    AstrBot releases without view icon support reject an ``icon`` key in
+    ``metadata.yaml``, so the declaration there stays icon-free and the icon is
+    set on the loaded view spec instead. Hosts that do not know the field keep
+    using their own fallback icon.
+    """
+    try:
+        from astrbot.core.message.interactive_ui import ViewSpec
+    except ImportError:
+        return
+    if "icon" not in ViewSpec.model_fields:
+        return
+    star = context.get_registered_star(PLUGIN_NAME)
+    if star is None:
+        return
+    for view in star.views:
+        if view.name == PROVIDERS_VIEW:
+            view.icon = PROVIDERS_VIEW_ICON
 
 
 async def _resolve_reply_language(plugin_obj: Any, event: AstrMessageEvent) -> str:
@@ -47,7 +73,7 @@ async def _resolve_reply_language(plugin_obj: Any, event: AstrMessageEvent) -> s
 
 
 @register(
-    "astrbot_plugin_openai_oauth",
+    PLUGIN_NAME,
     "wcqqq1214",
     "用 ChatGPT 订阅在 AstrBot 聊天，无需 API Key。",
     "2.9.0",
@@ -66,6 +92,7 @@ class OpenAI_OAuth_Plugin(Star):
         ] = OrderedDict()
         runtime.configure(context, self.config)
         web_api.register_routes(self.context)
+        apply_providers_view_icon(self.context)
 
     async def initialize(self) -> None:
         """Expose the default model source without requiring a device login."""

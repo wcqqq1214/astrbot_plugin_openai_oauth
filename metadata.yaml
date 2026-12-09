@@ -13,6 +13,9 @@ tags:
   - oauth
 astrbot_version: ">=4.27.1"
 views:
+  - name: providers
+    target: plugin_page
+    title: Providers
   - name: image_progress
     target: chat_message
     title: GPT Image
