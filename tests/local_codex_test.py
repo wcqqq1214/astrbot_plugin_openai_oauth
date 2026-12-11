@@ -460,7 +460,6 @@ class LocalCodexTests(unittest.IsolatedAsyncioTestCase):
             context = SimpleNamespace(
                 astrbot_config_mgr=SimpleNamespace(default_conf=self.conf),
                 register_web_api=lambda *args: None,
-                get_registered_star=lambda star_name: None,
             )
             instance = plugin.OpenAI_OAuth_Plugin(context, config={})
             await instance.initialize()

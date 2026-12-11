@@ -105,9 +105,6 @@ class _FakeContext:
     def register_web_api(self, *route) -> None:
         self.routes.append(route)
 
-    def get_registered_star(self, star_name: str) -> None:
-        return None
-
 
 class LoginBoundaryTests(unittest.TestCase):
     def setUp(self) -> None:

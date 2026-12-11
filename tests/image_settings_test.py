@@ -28,7 +28,7 @@ class ImageSettingsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(directory, f"{NAME}_config.json")
-        self.metadata = SimpleNamespace(name=NAME, i18n={}, views=[])
+        self.metadata = SimpleNamespace(name=NAME, i18n={})
         self.enterContext(
             patch.object(config_service, "star_registry", [self.metadata])
         )

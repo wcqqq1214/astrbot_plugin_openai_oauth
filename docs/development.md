@@ -17,8 +17,6 @@
 
 WebUI assets live under `pages/providers/` (translations in `strings.js`). See [the routing & API guide](provider-routing-api.md) for endpoint and dispatch details, and [screenshot notes](../images/README.md) for README capture setup.
 
-The Providers sidebar icon is set at startup by `apply_providers_view_icon` in `main.py`, not in `metadata.yaml`: AstrBot versions without view icon support reject an `icon` key and would fail to load the plugin.
-
 ## Local checks
 
 The plugin's `uv` environment contains development dependencies only; AstrBot provides runtime libraries (`httpx`, the OpenAI SDK, `cryptography`, and Pillow) at runtime, so `requirements.txt` and `pyproject.toml` keep runtime dependencies empty.

@@ -2,20 +2,12 @@
 
 ## [v2.9.1] - 2026-12-12
 
-### 新增
-
-- AstrBot 支持插件 View 侧栏图标后，**Plugin Views → providers** 在侧栏显示 Codex 图标。图标在插件启动时按宿主能力设置，`metadata.yaml` 不写 `icon`，因此不支持该功能的旧版 AstrBot 仍可正常加载插件。
-
 ### 修复
 
 - 将内置 Codex 客户端版本提升至 `0.177.1`，让有权限的账号在没有本地 Codex 缓存、尚未获取 npm 版本时也能拉取 GPT-6.3 Astra。WebUI 的备用模型列表同步加入 GPT-6 系列。
 - `/effort` 的帮助和错误提示只列出插件可设置的思考强度，不再将 `persistent` 列为可选档位。
 - 与其他同样包装 `ProviderConfigService` 的插件共存时，单独卸载本插件不再残留旧回调。即使本插件的包装已位于调用链内部，卸载后也只做转发，不再执行来源写入保护、模型 schema 装饰与模型保存回调；重载后只执行一份当前回调，不会重复加锁或死锁。
 - 重载时只解包本插件自己的包装，不会绕过用普通 `@wraps` 包装并继承了本插件标记的其他插件。
-
-### Added
-
-- With AstrBot's plugin view sidebar icons, **Plugin Views → providers** shows the Codex icon in the sidebar. The icon is applied at plugin startup only when the host supports it, and `metadata.yaml` stays free of `icon`, so older AstrBot versions without the feature still load the plugin.
 
 ### Fixed
 
