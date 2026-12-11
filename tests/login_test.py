@@ -663,6 +663,7 @@ def test_effort_command() -> None:
     limited_provider = _Provider(runtime.PROVIDER_TYPE)
     limited_provider.provider_config["model"] = "gpt-limited"
     limited_event = _Event()
+    persistent_event = _Event()
     limited_sp = SimpleNamespace(
         get_async=mock.AsyncMock(return_value=None),
         put_async=mock.AsyncMock(),
@@ -676,6 +677,7 @@ def test_effort_command() -> None:
                     "supported_reasoning_levels": [
                         {"effort": "low"},
                         {"effort": "high"},
+                        {"effort": "persistent"},
                     ],
                 }
             ]
@@ -688,6 +690,9 @@ def test_effort_command() -> None:
             await plugin.OpenAI_OAuth_Plugin.effort(limited, limited_event, "max")
             await plugin.OpenAI_OAuth_Plugin.effort(limited, limited_event)
             await plugin.OpenAI_OAuth_Plugin.effort(limited, limited_event, "ultra")
+            await plugin.OpenAI_OAuth_Plugin.effort(
+                limited, persistent_event, "persistent"
+            )
 
     try:
         asyncio.run(run_limited())
@@ -699,8 +704,12 @@ def test_effort_command() -> None:
         "/effort rejects a level the current model does not list",
     )
     check(
-        "可用值：low, high" in limited_text,
-        "/effort lists the current model's own levels",
+        "可用值：low, high" in limited_text and "persistent" not in limited_text,
+        "/effort help and errors only list selectable model levels",
+    )
+    check(
+        "不支持" in sent_text(persistent_event),
+        "/effort rejects persistent even when the model catalog lists it",
     )
 
     selected_event = _Event()

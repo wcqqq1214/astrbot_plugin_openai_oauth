@@ -191,6 +191,15 @@ async def test_published_version() -> None:
                 oauth.codex_client_version() == oauth.CODEX_CLIENT_VERSION,
                 "cold start uses the built-in floor",
             )
+            await oauth.fetch_models("test-token")
+            req = requests[-1]
+            version = req.url.params["client_version"]
+            check(
+                tuple(map(int, version.split("."))) >= (0, 177, 1)
+                and req.headers["version"] == version
+                and req.headers["User-Agent"].startswith(f"codex_cli_rs/{version} "),
+                "GPT-6.3 Astra meets the client version requirement before npm or local discovery",
+            )
             await oauth.refresh_published_version()
             req = requests[-1]
             check(

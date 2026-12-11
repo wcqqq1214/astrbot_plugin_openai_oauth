@@ -211,6 +211,10 @@ def test_hot_reload_and_offline_models() -> None:
         models == list(oauth.CODEX_FALLBACK_MODELS),
         "missing credentials use offline models",
     )
+    check(
+        {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"}.issubset(models),
+        "offline models include GPT-6.3 Astra and both GPT-6.2 models",
+    )
 
 
 def test_source_model_listing_preserves_credentials() -> None:

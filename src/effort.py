@@ -32,8 +32,12 @@ def _provider_model(provider: Any) -> str | None:
     return model if isinstance(model, str) and model else None
 
 
-def _model_efforts(provider: Any) -> tuple[str, ...] | None:
-    return oauth.supported_efforts(_provider_model(provider))
+def _model_efforts(provider: Any) -> tuple[str, ...]:
+    supported = oauth.supported_efforts(_provider_model(provider))
+    if supported is None:
+        return _EFFORT_LEVELS
+    # The catalog also lists modes such as persistent that are not fixed efforts.
+    return tuple(level for level in supported if level in _EFFORT_LEVELS)
 
 
 async def get_session_effort(session_id: Any) -> str | None:
@@ -100,26 +104,6 @@ async def handle_effort(
         return
 
     requested = str(value or "").strip().lower()
-    if not requested:
-        override = await get_session_effort(session_id)
-        default = _provider_default_effort(provider)
-        if override:
-            message = messages.text("effort.override", effort=override)
-        elif default:
-            message = messages.text("effort.model_default", effort=default)
-        else:
-            message = messages.text("effort.unset")
-        await event.send(
-            MessageChain().message(
-                messages.text(
-                    "effort.help",
-                    message=message,
-                    levels=", ".join(_model_efforts(provider) or _EFFORT_LEVELS),
-                )
-            )
-        )
-        return
-
     if requested == "default":
         try:
             await sp.remove_async("umo", session_id, _SESSION_EFFORT_KEY)
@@ -135,16 +119,29 @@ async def handle_effort(
         await event.send(MessageChain().message(messages.text("effort.reset")))
         return
 
-    effort = normalize_effort(requested)
     supported = _model_efforts(provider)
-    if effort is None or (supported is not None and effort not in supported):
+    levels = ", ".join(supported) or "—"
+    if not requested:
+        override = await get_session_effort(session_id)
+        default = _provider_default_effort(provider)
+        if override:
+            message = messages.text("effort.override", effort=override)
+        elif default:
+            message = messages.text("effort.model_default", effort=default)
+        else:
+            message = messages.text("effort.unset")
         await event.send(
             MessageChain().message(
-                messages.text(
-                    "effort.unsupported",
-                    value=requested,
-                    levels=", ".join(supported or _EFFORT_LEVELS),
-                )
+                messages.text("effort.help", message=message, levels=levels)
+            )
+        )
+        return
+
+    effort = normalize_effort(requested)
+    if effort is None or effort not in supported:
+        await event.send(
+            MessageChain().message(
+                messages.text("effort.unsupported", value=requested, levels=levels)
             )
         )
         return
