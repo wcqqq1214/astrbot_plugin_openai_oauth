@@ -76,7 +76,7 @@ async def _resolve_reply_language(plugin_obj: Any, event: AstrMessageEvent) -> s
     PLUGIN_NAME,
     "wcqqq1214",
     "用 ChatGPT 订阅在 AstrBot 聊天，无需 API Key。",
-    "2.9.0",
+    "2.9.1",
 )
 class OpenAI_OAuth_Plugin(Star):
     def __init__(
