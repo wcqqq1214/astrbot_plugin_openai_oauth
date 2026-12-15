@@ -13,6 +13,7 @@ from weakref import WeakKeyDictionary
 
 from astrbot.api import logger
 from astrbot.core.agent.message import ImageURLPart
+from astrbot.core.message.components import Video
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.utils.media_utils import resolve_media_ref_to_base64_data
 
@@ -204,6 +205,12 @@ def install(provider_type: str):
         targets = [(image_input, "prepare_model_image", "prepare", first_install)]
     targets.extend(
         [
+            (
+                Video,
+                "convert_to_file_path",
+                "resolve_video",
+                "resolve_video" not in state,
+            ),
             (ToolLoopAgentRunner, "reset", "reset", first_install),
             (ToolLoopAgentRunner, "step", "search_step", "search_step" not in state),
             (
@@ -280,12 +287,22 @@ def install(provider_type: str):
         remember(preview, ref)
         return preview
 
+    resolved_videos = state.setdefault("resolved_videos", WeakKeyDictionary())
+
+    async def resolve_video(original, self, *args, **kwargs):
+        # Keep the core resolver's result local to the task building the request.
+        path = await original(self, *args, **kwargs)
+        if (task := asyncio.current_task()) is not None:
+            resolved_videos.setdefault(task, {})[id(self)] = (self, path)
+        return path
+
     async def reset(original, runner, provider, request, *args, **kwargs):
         request = _preserve_request_details(request)
         candidates = (provider, *(kwargs.get("fallback_providers") or ()))
         runner._codex_image_deliveries = {}
         runner._codex_scoped_search = None
         runner._codex_video = None
+        runner._codex_file_audio = {}
         codex = [
             p for p in candidates if p.provider_config.get("type") == provider_type
         ]
@@ -297,7 +314,10 @@ def install(provider_type: str):
                 added.append(runner._codex_scoped_search)
             context = args[0] if args else kwargs.get("run_context")
             event = getattr(getattr(context, "context", None), "event", None)
-            videos, audio = video_input.attachments(event)
+            task = asyncio.current_task()
+            videos, runner._codex_file_audio = video_input.attachments(
+                event, request, resolved_videos.get(task, {}) if task else {}
+            )
             tools = request.func_tool.tools if request.func_tool else []
             if (
                 videos
@@ -309,18 +329,6 @@ def install(provider_type: str):
             ):
                 runner._codex_video = video_input.VideoView(videos)
                 added.append(runner._codex_video)
-            if (
-                audio
-                and provider in codex
-                and oauth.supports_audio(
-                    provider._effective_model({"model": request.model}),
-                    provider.provider_config,
-                )
-            ):
-                request = copy(request)
-                request.audio_urls = list(
-                    dict.fromkeys([*(request.audio_urls or []), *audio])
-                )
             if added:
                 request = copy(request)
                 request.func_tool = ToolSet(tools=[*tools, *added])
@@ -365,11 +373,40 @@ def install(provider_type: str):
         return await _capture_variants(request, message, originals)
 
     def sanitize(original, runner, messages):
-        return shape_messages(
-            original(runner, messages),
-            codex=state["active"]
-            and runner.provider.provider_config.get("type") == provider_type,
+        codex = (
+            state["active"]
+            and runner.provider.provider_config.get("type") == provider_type
         )
+        shaped = shape_messages(original(runner, messages), codex=codex)
+        files = getattr(runner, "_codex_file_audio", None)
+        if not codex or not files:
+            return shaped
+        model = runner.req.model if runner.provider is runner._codex_primary else None
+        if not oauth.supports_audio(
+            runner.provider._effective_model({"model": model}),
+            runner.provider.provider_config,
+        ):
+            return shaped
+        # Attach only to the provider copy, after the latest matching notice.
+        # History and fallback providers share the original runner messages.
+        remaining = dict(files)
+        for message in reversed(shaped):
+            if not isinstance(message, dict) or message.get("role") != "user":
+                continue
+            parts = message.get("content")
+            if not isinstance(parts, list):
+                continue
+            for i in range(len(parts) - 1, -1, -1):
+                part = parts[i]
+                if not isinstance(part, dict) or part.get("type") != "text":
+                    continue
+                if path := remaining.pop(part.get("text"), None):
+                    parts.insert(
+                        i + 1, {"type": "audio_url", "audio_url": {"url": path}}
+                    )
+                    if not remaining:
+                        return shaped
+        return shaped
 
     async def tool_requery(original, runner, response, *args, **kwargs):
         result = await original(runner, response, *args, **kwargs)
@@ -431,6 +468,7 @@ def install(provider_type: str):
         "generation": generation,
         "prepare": prepare,
         "compress": compress,
+        "resolve_video": resolve_video,
         "reset": reset,
         "search_step": search_step,
         "assemble": assemble,

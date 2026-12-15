@@ -44,25 +44,56 @@ def available(provider, model=None) -> bool:
     return oauth.supports_audio(provider._effective_model({"model": model}), config)
 
 
-def attachments(event):
-    """Collect typed attachments only, never text that looks like an attachment."""
-    videos = []
-    audio = []
+def attachments(event, request, resolved_videos) -> tuple[list[Path], dict[str, str]]:
+    """Intersect verified local sources with attachment notices retained by the request.
+
+    A notice only selects a source. Neither a prompt nor a notice supplies a path.
+    """
+    notices = request.extra_user_content_parts
     get_messages = getattr(event, "get_messages", None)
-    parts = get_messages() if callable(get_messages) else None
-    if isinstance(parts, (tuple, list)):
-        for component in parts:
-            for part in (
-                (component.chain or []) if isinstance(component, Reply) else [component]
-            ):
-                if isinstance(part, Video):
-                    videos.append(part)
-                elif isinstance(part, File):
-                    suffix = Path(part.name or "").suffix.lower()
-                    if suffix in _VIDEO_FILES:
-                        videos.append(part)
-                    elif suffix in _AUDIO_FILES and part.file_:
-                        audio.append(part.file_)
+    if not notices or not callable(get_messages):
+        return [], {}
+    components = get_messages()
+    if not isinstance(components, (tuple, list)):
+        return [], {}
+    sources = {}
+    for component in components:
+        quoted = isinstance(component, Reply)
+        suffix = " in quoted message" if quoted else ""
+        for part in (component.chain or []) if quoted else [component]:
+            if isinstance(part, Video):
+                source, path = resolved_videos.get(id(part), (None, None))
+                if source is part and path:
+                    sources[
+                        f"[Video Attachment{suffix}: name {Path(path).name}, path {path}]"
+                    ] = (path, False)
+            elif isinstance(part, File) and part.file_:
+                # get_file() has already populated the local file field. Never
+                # resolve another URL or try to recover a deleted attachment.
+                path = part.file
+                if not path:
+                    continue
+                name = part.name or Path(path).name
+                ext = Path(name).suffix.lower()
+                if ext in _VIDEO_FILES or ext in _AUDIO_FILES:
+                    sources[f"[File Attachment{suffix}: name {name}, path {path}]"] = (
+                        path,
+                        ext in _AUDIO_FILES,
+                    )
+    videos = []
+    audio = {}
+    for notice in notices:
+        if isinstance(notice, dict):
+            label = notice.get("text") if notice.get("type") == "text" else None
+        else:
+            label = getattr(notice, "text", None)
+        if not isinstance(label, str) or label not in sources:
+            continue
+        path, is_audio = sources.pop(label)
+        if not is_audio:
+            videos.append(Path(path))
+        elif path not in (request.audio_urls or []):
+            audio[label] = path
     return videos, audio
 
 
@@ -245,25 +276,11 @@ class VideoView(FunctionTool):
         self.lock = asyncio.Lock()
         self.remaining = 24 * 1024 * 1024
 
-    async def _source(self, index, context):
+    async def _source(self, index):
         if index not in self.sources:
-            part = self.videos[index - 1]
-            raw = (
-                await part.get_file()
-                if isinstance(part, File)
-                else await part.convert_to_file_path()
-            )
-            path = Path(raw).resolve(strict=True)
+            path = self.videos[index - 1].resolve(strict=True)
             if not path.is_file():
                 raise ValueError("Invalid attachment")
-            if isinstance(part, Video) and (part.file or part.url or "").startswith(
-                ("http://", "https://", "base64://", "data:")
-            ):
-                track = getattr(
-                    context.context.event, "track_temporary_local_file", None
-                )
-                if track:
-                    track(str(path))
             probe = await _run(
                 "ffprobe",
                 *_INPUT,
@@ -322,7 +339,7 @@ class VideoView(FunctionTool):
             return "Invalid video number, time range, mode, resolution or frame rate."
         try:
             async with self.lock, asyncio.timeout(25):
-                path, duration, sound, summary = await self._source(video, context)
+                path, duration, sound, summary = await self._source(video)
                 if mode == "metadata" or (mode == "audio" and not sound):
                     return summary
                 stop = min(end, duration) if end is not None else duration

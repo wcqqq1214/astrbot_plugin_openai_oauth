@@ -29,6 +29,7 @@ from astrbot.core.agent.hooks import BaseAgentRunHooks
 from astrbot.core.agent.message import Message
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.message.components import Video
 from astrbot.core.provider.entities import LLMResponse, ProviderRequest
 from PIL import Image
 
@@ -392,7 +393,11 @@ class InstallationTests(unittest.TestCase):
             from astrbot.core.utils import image_input
 
             image_target = (image_input, "prepare_model_image")
-        self.targets = [image_target, (ProviderRequest, "assemble_context")]
+        self.targets = [
+            image_target,
+            (ProviderRequest, "assemble_context"),
+            (Video, "convert_to_file_path"),
+        ]
         self.targets.extend(
             (ToolLoopAgentRunner, name)
             for name in (
