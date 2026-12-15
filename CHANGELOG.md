@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [v2.10.0] - 2026-12-15
 
 ### 新增
 
