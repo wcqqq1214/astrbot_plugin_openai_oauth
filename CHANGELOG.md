@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### 新增
+
+- 支持 GPT-6.3 Astra 原生音频输入，按 Codex 模型目录和 AstrBot 的音频设置启用。
+- 在 AstrBot 原生 Agent 中增加按需视频读取工具。模型可查看当前或引用视频的元数据，按时间段采样画面和音轨。需要 FFmpeg 和 ffprobe。
+
+### Added
+
+- Send native audio to GPT-6.3 Astra when both the model catalog and AstrBot audio settings allow it.
+- Let the native AstrBot agent inspect metadata, frames and audio from selected time ranges of attached or quoted videos using FFmpeg and ffprobe.
+
 ## [v2.9.1] - 2026-12-12
 
 ### 修复

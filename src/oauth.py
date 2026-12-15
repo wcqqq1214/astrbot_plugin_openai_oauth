@@ -269,13 +269,15 @@ def _catalog_model_id(item: dict) -> str:
     return ""
 
 
-# Reasoning levels and speed tiers each model accepts, from the live catalog.
+# Model capabilities from the live catalog.
 _CATALOG_FAILURE_COOLDOWN_SECONDS = 60.0
 _catalog_efforts: dict[str, tuple[str, ...]] = {}
+_catalog_audio: dict[str, bool] = {}
 _catalog_service_tiers: dict[str, dict[str, tuple[str, ...]]] = {}
 _catalog_fetch_failed_until: dict[str, float] = {}
 _catalog_fetch_tasks: dict[str, asyncio.Task[None]] = {}
-_local_catalog: tuple[Path, int, dict[str, tuple[str, ...]]] | None = None
+_LocalCatalog = tuple[Path, int, dict[str, tuple[str, ...]], dict[str, bool]]
+_local_catalog: _LocalCatalog | None = None
 
 
 def _effort_name(value: str) -> str:
@@ -332,22 +334,23 @@ def _catalog_service_tiers_by_model(data: Any) -> dict[str, tuple[str, ...]]:
     return result
 
 
+def _audio_by_model(data: Any) -> dict[str, bool]:
+    return {
+        model: "audio" in modalities
+        for item in _catalog_items(data)
+        if (model := _catalog_model_id(item))
+        and isinstance(modalities := item.get("input_modalities"), list)
+    }
+
+
 def remember_catalog(data: Any) -> None:
-    """Keep the reasoning levels a fetched catalog reports for each model."""
+    """Keep model capabilities from the live catalog."""
     _catalog_efforts.update(_catalog_efforts_by_model(data))
+    _catalog_audio.update(_audio_by_model(data))
 
 
-def supported_efforts(model: Any) -> tuple[str, ...] | None:
-    """Return a model's reasoning levels when a catalog has listed them.
-
-    The live catalog is fetched when models are listed; local Codex keeps the
-    same catalog in ``models_cache.json``, which covers the time before that.
-    """
+def _read_local_catalog() -> _LocalCatalog | None:
     global _local_catalog
-    if not isinstance(model, str) or not model:
-        return None
-    if model in _catalog_efforts:
-        return _catalog_efforts[model]
     home = (
         _codex_home
         or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
@@ -356,11 +359,39 @@ def supported_efforts(model: Any) -> tuple[str, ...] | None:
     try:
         mtime = path.stat().st_mtime_ns
         if _local_catalog is None or _local_catalog[:2] != (path, mtime):
-            parsed = _catalog_efforts_by_model(json.loads(path.read_text("utf-8")))
-            _local_catalog = (path, mtime, parsed)
+            data = json.loads(path.read_text("utf-8"))
+            _local_catalog = (
+                path,
+                mtime,
+                _catalog_efforts_by_model(data),
+                _audio_by_model(data),
+            )
     except (OSError, ValueError):
         return None
-    return _local_catalog[2].get(model)
+    return _local_catalog
+
+
+def supported_efforts(model: Any) -> tuple[str, ...] | None:
+    """Use the live reasoning catalog or the local Codex cache before discovery."""
+    if not isinstance(model, str) or not model:
+        return None
+    if model in _catalog_efforts:
+        return _catalog_efforts[model]
+    local = _read_local_catalog()
+    return local[2].get(model) if local else None
+
+
+def supports_audio(model: str, config: dict) -> bool:
+    """Respect explicit AstrBot exclusions and known upstream capabilities."""
+    modalities = config.get("modalities")
+    if modalities and "audio" not in modalities:
+        return False
+    if model in _catalog_audio:
+        return _catalog_audio[model]
+    local = _read_local_catalog()
+    if local and model in local[3]:
+        return local[3][model]
+    return model == "gpt-6.3-astra"
 
 
 async def ensure_service_tier_catalog(

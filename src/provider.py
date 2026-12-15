@@ -35,10 +35,12 @@ from . import (
     effort,
     image_generation,
     image_input,
+    media_input,
     messages,
     oauth,
     runtime,
     scoped_search,
+    video_input,
 )
 from . import usage as usage_service
 from .codex_search import track_web_search
@@ -390,6 +392,13 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                             credential_origin=snapshot.credential_origin,
                         )
 
+    async def _resolve_audio_part(self, audio_ref: str) -> dict | None:
+        # The runner already captured inline audio. Replaying history should not
+        # transcode the same clip again on every tool step.
+        if url := media_input.audio_url({"audio_url": audio_ref}):
+            return {"type": "input_audio", "audio_url": url}
+        return await super()._resolve_audio_part(audio_ref)
+
     def _convert_chat_messages_to_response_input(
         self, messages: list[dict]
     ) -> list[dict]:
@@ -400,7 +409,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         content. The backend also rejects role "system" in input; "developer"
         carries the same meaning.
         """
-        items = super()._convert_chat_messages_to_response_input(messages)
+        items = media_input.convert_messages(
+            messages, super()._convert_chat_messages_to_response_input
+        )
         image_input.restore_original_detail(messages, items)
         return codex_request.shape_replayed_input(items)
 
@@ -1053,6 +1064,12 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             model=model,
             extra_user_content_parts=extra_user_content_parts,
             **kwargs,
+        )
+        media_input.prepare_media(
+            payloads["input"],
+            self._effective_model(payloads),
+            self.provider_config,
+            video_input.current_video.get(),
         )
         search = scoped_search.current_search.get()
         if search and search.links_only_delivery and payloads["input"]:

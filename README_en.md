@@ -87,6 +87,15 @@ Manage all accounts under **Plugin Views → providers**:
 
 </details>
 
+## Native audio and on-demand video analysis
+
+Choose **GPT-6.3 Astra** in the AstrBot **OpenAI Subscribe** model settings and enable audio input. Video also requires image input, tool use, and both `ffmpeg` and `ffprobe` on the AstrBot process PATH. GPT Image generation can stay off.
+
+- **Audio** — Send a voice message or audio attachment and ask “What is playing in the background when the second speaker starts?” The model receives the recording directly. The platform must retain the original audio if transcription is enabled.
+- **Video** — Attach or quote a video and ask “Summarize this clip, then check whether the narration matches the screen from 12 to 18 seconds.” In AstrBot’s native agent, the model can call `codex_video_view` to inspect metadata, sample frames, or listen to a time window. AstrBot decodes the video locally and sends the selected frames and audio to Codex. The tool accepts only attachments from the current turn. Quote or attach the video again to reread it in a later turn.
+
+Each read returns up to 12 frames and 60 seconds of audio. Each turn allows up to eight media results totaling 24 MiB after encoding. Sampling can miss fast action. Ask for a shorter interval to see more detail. Repeated reads consume additional subscription allowance.
+
 ## GPT Image and image inputs
 
 Enable **GPT Image generation** under **Plugin Views → providers** or in the plugin settings (off by default):

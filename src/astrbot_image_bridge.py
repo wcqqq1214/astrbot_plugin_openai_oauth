@@ -1,4 +1,4 @@
-"""Keep provider-specific image variants across AstrBot fallback and reloads."""
+"""Keep provider-specific media and tools scoped across AstrBot fallback and reloads."""
 
 from __future__ import annotations
 
@@ -177,7 +177,7 @@ def install(provider_type: str):
     from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
     from astrbot.core.agent.tool import ToolSet
 
-    from . import runtime
+    from . import oauth, runtime, video_input
     from .image_generation import (
         EDIT_TOOL_NAME,
         ToolInvocation,
@@ -285,14 +285,45 @@ def install(provider_type: str):
         candidates = (provider, *(kwargs.get("fallback_providers") or ()))
         runner._codex_image_deliveries = {}
         runner._codex_scoped_search = None
-        if (
-            any(p.provider_config.get("type") == provider_type for p in candidates)
-            and runtime.native_web_search_enabled()
-        ):
-            request = copy(request)
+        runner._codex_video = None
+        codex = [
+            p for p in candidates if p.provider_config.get("type") == provider_type
+        ]
+        if codex:
+            runner._codex_primary = provider
+            added = []
+            if runtime.native_web_search_enabled():
+                runner._codex_scoped_search = ScopedSearchTool()
+                added.append(runner._codex_scoped_search)
+            context = args[0] if args else kwargs.get("run_context")
+            event = getattr(getattr(context, "context", None), "event", None)
+            videos, audio = video_input.attachments(event)
             tools = request.func_tool.tools if request.func_tool else []
-            runner._codex_scoped_search = ScopedSearchTool()
-            request.func_tool = ToolSet(tools=[*tools, runner._codex_scoped_search])
+            if (
+                videos
+                and not any(t.name == video_input.TOOL_NAME for t in tools)
+                and any(
+                    video_input.available(p, request.model if p is provider else None)
+                    for p in codex
+                )
+            ):
+                runner._codex_video = video_input.VideoView(videos)
+                added.append(runner._codex_video)
+            if (
+                audio
+                and provider in codex
+                and oauth.supports_audio(
+                    provider._effective_model({"model": request.model}),
+                    provider.provider_config,
+                )
+            ):
+                request = copy(request)
+                request.audio_urls = list(
+                    dict.fromkeys([*(request.audio_urls or []), *audio])
+                )
+            if added:
+                request = copy(request)
+                request.func_tool = ToolSet(tools=[*tools, *added])
         return await original(runner, provider, request, *args, **kwargs)
 
     def provider_tools(original, runner):
@@ -306,13 +337,25 @@ def install(provider_type: str):
                 search.called = False
                 search.links_only_delivery = None
         tools = original(runner)
-        if (
-            tools
-            and tools.get_tool(TOOL_NAME)
-            and runner.provider.provider_config.get("type") != provider_type
-        ):
+        codex = runner.provider.provider_config.get("type") == provider_type
+        if tools and tools.get_tool(TOOL_NAME) and not codex:
             tools = copy(tools)
             tools.remove_tool(TOOL_NAME)
+        if (
+            tools
+            and getattr(runner, "_codex_video", None) is not None
+            and (
+                not codex
+                or not video_input.available(
+                    runner.provider,
+                    runner.req.model
+                    if runner.provider is runner._codex_primary
+                    else None,
+                )
+            )
+        ):
+            tools = copy(tools)
+            tools.remove_tool(video_input.TOOL_NAME)
         return tools
 
     async def assemble(original, request):
@@ -353,6 +396,9 @@ def install(provider_type: str):
             getattr(runner, "_codex_scoped_search", None),
         )
 
+        stream = bound_items(
+            stream, video_input.current_video, getattr(runner, "_codex_video", None)
+        )
         return bound_items(
             stream, turn_deliveries, getattr(runner, "_codex_image_deliveries", None)
         )
