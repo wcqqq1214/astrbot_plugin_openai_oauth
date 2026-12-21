@@ -17,6 +17,7 @@ sys.path[:0] = [str(ASTRBOT_ROOT), str(PLUGIN_ROOT.parent)]
 os.chdir(ASTRBOT_ROOT)
 
 import httpx
+from astrbot.core.agent.tool import FunctionTool, ToolSet
 from openai import APIError, AsyncOpenAI
 
 module = importlib.import_module(f"{PLUGIN_ROOT.name}.main")
@@ -263,6 +264,56 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         _, output, error, _ = await self.run_stream([events])
         self.assertIsNone(error)
         self.assertEqual(output[-1].tools_call_args, [{"x": 1}, {"y": 2}])
+
+    async def test_argument_previews_are_scoped_and_never_change_execution(self):
+        provider = object.__new__(module.ProviderOpenAICodex)
+        tool = FunctionTool(name="card", description="Card", parameters={})
+        shared = ToolSet(tools=[tool])
+        seen = []
+
+        def observe(token, text):
+            seen.append((token, text))
+            if text == "1":
+                raise ValueError("preview rejected")
+
+        scoped = provider.with_tool_argument_observer(shared, tool, observe)
+        self.assertIs(scoped.get_tool("card"), tool)
+        self.assertEqual(scoped.openai_schema(), shared.openai_schema())
+
+        async def stream():
+            for name in ("card", "other"):
+                yield {
+                    "type": "response.output_item.added",
+                    "item": {"type": "function_call", "name": name, "id": name},
+                }
+            for name, delta in (
+                ("card", '{"v":'),
+                ("other", "{}"),
+                ("card", "1"),
+                ("card", "}"),
+            ):
+                yield {
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": name,
+                    "delta": delta,
+                }
+            yield SUCCESS[-1]
+
+        for source, tools in (
+            (provider, shared),
+            (object.__new__(module.ProviderOpenAICodex), scoped),
+            (provider, scoped),
+            (provider, scoped),
+        ):
+            result = [item async for item in source._consume_stream(stream(), tools)]
+            self.assertEqual(result[-1].tools_call_args, [{"v": 1}, {}])
+        self.assertEqual([text for _, text in seen], ['{"v":', "1"] * 2)
+        self.assertIs(seen[0][0], seen[1][0])
+        self.assertIsNot(seen[0][0], seen[2][0])
+        scoped.add_tool(FunctionTool(name="card", description="New", parameters={}))
+        _ = [item async for item in provider._consume_stream(stream(), scoped)]
+        self.assertEqual(len(seen), 4)
+        self.assertIs(shared.get_tool("card"), tool)
 
     async def test_unsupported_parameters_are_not_sent(self):
         caller_payload = {
