@@ -55,6 +55,22 @@ USAGE_BODY = {"rate_limit": {"primary_window": {"used_percent": 25}}}
 STARTUP_WINDOW = 0.5
 
 
+def completed(output, *deltas) -> httpx.Response:
+    event = {
+        "type": "response.completed",
+        "response": {
+            "id": "resp",
+            "status": "completed",
+            "output": output,
+        },
+    }
+    return httpx.Response(
+        200,
+        text="".join(f"data: {json.dumps(item)}\n\n" for item in (*deltas, event)),
+        headers={"content-type": "text/event-stream"},
+    )
+
+
 def image_response(png: bytes) -> httpx.Response:
     return httpx.Response(200, json={"data": [{"b64_json": b64encode(png).decode()}]})
 
@@ -417,23 +433,6 @@ class RoutingTests(RoutingFixture):
         return star, event
 
     async def test_empty_continuation_after_image_delivery(self):
-        def completed(output, *deltas):
-            event = {
-                "type": "response.completed",
-                "response": {
-                    "id": "resp",
-                    "status": "completed",
-                    "output": output,
-                },
-            }
-            return httpx.Response(
-                200,
-                text="".join(
-                    f"data: {json.dumps(item)}\n\n" for item in (*deltas, event)
-                ),
-                headers={"content-type": "text/event-stream"},
-            )
-
         await self.collect()
         star, event = await self.image_entrypoints()
         star.context.get_registered_star = lambda _: star
@@ -1129,6 +1128,7 @@ class RoutingTests(RoutingFixture):
 
     def test_replayed_history_fits_a_stateless_backend(self):
         long_id = "call_" + "x" * 80
+        get_origin = getattr(self.provider, "get_replay_origin", None)
         reasoning = {
             "type": self.provider._REASONING_STATE_TYPE,
             "items": [
@@ -1152,6 +1152,7 @@ class RoutingTests(RoutingFixture):
                             "type": "think",
                             "think": "",
                             "encrypted": json.dumps(reasoning),
+                            "replay_origin": get_origin() if get_origin else None,
                         },
                         {"type": "text", "text": "calling"},
                     ],
@@ -1176,6 +1177,66 @@ class RoutingTests(RoutingFixture):
         call_ids = {item["call_id"] for item in items if "call_id" in item}
         self.assertEqual(len(call_ids), 1)
         self.assertEqual(len(call_ids.pop()), 64)
+
+    @unittest.skipUnless(
+        hasattr(plugin.ProviderOpenAICodex, "get_replay_origin"),
+        "Origin-scoped history requires AstrBot's replay_origin API",
+    )
+    async def test_reasoning_round_trip_uses_the_wire_model(self):
+        item = {
+            "type": "reasoning",
+            "id": "rs_1",
+            "encrypted_content": "sealed",
+            "summary": [{"type": "summary_text", "text": "Plan"}],
+        }
+        done = {"type": "response.output_item.done", "output_index": 0, "item": item}
+        model = "session-model"
+        for streamed, override in (
+            (False, None),
+            (True, None),
+            (False, "override-model"),
+        ):
+            with self.subTest(override=override, streamed=streamed):
+                self.provider.provider_config["custom_extra_body"] = (
+                    {"model": override} if override else {}
+                )
+                self.outcomes["local"] = [
+                    completed([], done) if streamed else completed([item])
+                ]
+                response = await self.provider.text_chat(prompt="Explain", model=model)
+                wire_model = json.loads(self.requests[-1][1].content)["model"]
+                self.assertEqual(wire_model, override or model)
+                self.provider.provider_config["custom_extra_body"] = {}
+                self.assertEqual(
+                    response.replay_origin,
+                    self.provider.get_replay_origin(model=wire_model),
+                )
+                part = response.to_think_part().model_dump()
+                history = [
+                    {
+                        "role": "assistant",
+                        "content": [part, {"type": "text", "text": "Answer"}],
+                    }
+                ]
+                for selected in (wire_model, self.provider.get_model()):
+                    await self.provider.text_chat(
+                        prompt="Continue", contexts=history, model=selected
+                    )
+                    sent = json.loads(self.requests[-1][1].content)["input"]
+                    self.assertEqual(
+                        [
+                            i["encrypted_content"]
+                            for i in sent
+                            if i["type"] == "reasoning"
+                        ],
+                        ["sealed"] if selected == wire_model else [],
+                    )
+                    self.assertTrue(any(i.get("content") == "Answer" for i in sent))
+                part.pop("replay_origin")
+                await self.provider.text_chat(
+                    prompt="Legacy", contexts=history, model=wire_model
+                )
+                self.assertNotIn("sealed", self.requests[-1][1].content.decode())
 
     async def test_session_names_prompt_cache_key(self):
         self.provider._prepare_chat_payload = AsyncMock(
@@ -1396,6 +1457,8 @@ class RoutingTests(RoutingFixture):
         )
         runner = object.__new__(ToolLoopAgentRunner)
         runner.provider = self.provider
+        runner._primary_provider = self.provider
+        runner.req = ProviderRequest(prompt="test")
         runner.fallback_providers = [
             SimpleNamespace(provider_config={"id": "must-not-run"})
         ]
@@ -1598,21 +1661,6 @@ class RoutingTests(RoutingFixture):
         await self.provider.get_models()
         self.assertEqual(len(self.catalog_requests), 1)
         self.assertNotIn("service_tier", str(self.catalog_requests[0].url))
-
-        def completed(output):
-            event = {
-                "type": "response.completed",
-                "response": {
-                    "id": "resp",
-                    "status": "completed",
-                    "output": output,
-                },
-            }
-            return httpx.Response(
-                200,
-                text=f"data: {json.dumps(event)}\n\n",
-                headers={"content-type": "text/event-stream"},
-            )
 
         star, event = await self.image_entrypoints()
         star.context.get_registered_star = lambda _: star

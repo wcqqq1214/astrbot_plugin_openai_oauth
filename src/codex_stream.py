@@ -76,6 +76,7 @@ class CodexStreamMixin:
         stream: Any,
         tools: Any,
         *,
+        replay_origin: str | None = None,
         bot: bot_citations.BotCitations | None = None,
         image_only_completion: bool | None = None,
         reply_language: str | None = None,
@@ -305,9 +306,16 @@ class CodexStreamMixin:
                             f"content filter. response_id={response_id}"
                         )
                     completed_output = self._field(event_response, "output")
+                    parse_options = (
+                        {"replay_origin": replay_origin}
+                        if replay_origin is not None
+                        else {}
+                    )
                     if completed_output:
                         try:
-                            final = await self._parse_response(event_response, tools)
+                            final = await self._parse_response(
+                                event_response, tools, **parse_options
+                            )
                         except EmptyModelOutputError:
                             if (
                                 image_only_completion is None
@@ -323,6 +331,7 @@ class CodexStreamMixin:
                                     event_response, response_id, output_items
                                 ),
                                 tools,
+                                **parse_options,
                             )
                         except EmptyModelOutputError:
                             final = None

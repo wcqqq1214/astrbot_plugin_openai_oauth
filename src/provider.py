@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from copy import deepcopy
+from functools import partial
 from typing import Any
 
 import httpx
@@ -400,7 +401,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         return await super()._resolve_audio_part(audio_ref)
 
     def _convert_chat_messages_to_response_input(
-        self, messages: list[dict]
+        self, messages: list[dict], *, replay_origin: str | None = None
     ) -> list[dict]:
         """Shape replayed history for a backend that stores nothing.
 
@@ -409,9 +410,10 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         content. The backend also rejects role "system" in input; "developer"
         carries the same meaning.
         """
-        items = media_input.convert_messages(
-            messages, super()._convert_chat_messages_to_response_input
-        )
+        convert = super()._convert_chat_messages_to_response_input
+        if replay_origin is not None:
+            convert = partial(convert, replay_origin=replay_origin)
+        items = media_input.convert_messages(messages, convert)
         image_input.restore_original_detail(messages, items)
         return codex_request.shape_replayed_input(items)
 
@@ -518,6 +520,15 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         payloads.pop("conversation", None)
         payloads["store"] = False
 
+        # Scope reasoning to the actual request, including model overrides.
+        # Older AstrBot releases have neither the resolver nor the parser keyword.
+        get_origin = getattr(self, "get_replay_origin", None)
+        replay_origin = (
+            get_origin(model=payloads.get("model"), extra_body=extra_body)
+            if get_origin is not None
+            else None
+        )
+
         # The backend finds a conversation's cached prompt by Codex's session
         # headers rather than by the body's key alone.
         cache_key = extra_body.get("prompt_cache_key") or payloads.get(
@@ -590,6 +601,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                             self._consume_stream(
                                 events,
                                 tools,
+                                replay_origin=replay_origin,
                                 reply_language=reply_language,
                                 on_rate_limits=on_rate_limits,
                                 attempt=attempt,
