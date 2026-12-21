@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.10.1] - 2026-12-21
+
+### 修复
+
+- 适配 AstrBot 新增的 `replay_origin` 参数，恢复订阅模型的普通对话、工具调用和流式回复。旧版 AstrBot 仍可使用原有接口。
+- 按本次请求实际使用的模型标记推理状态，包括会话指定的模型和请求体覆盖的模型。切换模型或提供商后，由 AstrBot 按来源隔离加密推理记录。
+
+### Fixed
+
+- Support AstrBot's new `replay_origin` argument in subscription chats, tool calls and streaming responses. Keep the existing interface on older AstrBot versions.
+- Scope reasoning state to the model used for each request, including session and request-body overrides. AstrBot can now filter encrypted reasoning when the provider or model changes.
+
 ## [v2.10.0] - 2026-12-15
 
 ### 新增
