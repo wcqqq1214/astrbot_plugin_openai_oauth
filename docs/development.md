@@ -17,6 +17,29 @@
 
 WebUI assets live under `pages/providers/` (translations in `strings.js`). See [the routing & API guide](provider-routing-api.md) for endpoint and dispatch details, and [screenshot notes](../images/README.md) for README capture setup.
 
+## Streaming tool arguments
+
+An extension can opt in to previews for its own active tool in `on_llm_request`.
+Check the issuing provider, the tool owner, the event's permissions and the
+destination before subscribing. Assign the returned set to this request only.
+
+```python
+observe = getattr(provider, "with_tool_argument_observer", None)
+if callable(observe):
+    request.func_tool = observe(request.func_tool, tool, on_delta)
+```
+
+The synchronous `on_delta(token, fragment)` callback receives untrusted JSON
+fragments. The opaque token is unique to each call in each stream attempt.
+Keep parsing bounded, validate complete fields, and discard state when the run
+ends. Return `True` to let scheduled display work run at a boundary. Avoid
+blocking I/O, logging arguments or executing the tool inside a callback.
+
+Observation requires unambiguous item IDs and the original tool object. A
+provider switch, replaced tool, missing deltas or an observer error may leave
+the preview incomplete. Always handle the actual tool call independently.
+AstrBot owns validation hooks, final permissions and execution.
+
 ## Local checks
 
 The plugin's `uv` environment contains development dependencies only; AstrBot provides runtime libraries (`httpx`, the OpenAI SDK, `cryptography`, and Pillow) at runtime, so `requirements.txt` and `pyproject.toml` keep runtime dependencies empty.

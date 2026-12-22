@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Callable, Iterable
+from copy import copy
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -16,7 +19,15 @@ from astrbot.core.provider.entities import LLMResponse, TokenUsage
 from . import bot_citations, chatui_citations, messages, oauth
 
 if TYPE_CHECKING:
+    from astrbot.core.agent.tool import FunctionTool, ToolSet
     from astrbot.core.provider.sources.chat_request import ChatAttempt
+
+
+@dataclass(frozen=True)
+class _ArgumentObserver:
+    provider: CodexStreamMixin
+    tool: FunctionTool
+    on_delta: Callable[[object, str], bool | None]
 
 
 class EmptyImageFollowupError(EmptyModelOutputError):
@@ -47,6 +58,33 @@ class CodexStreamMixin:
     deltas and the complete items in ``response.output_item.done`` events. The
     host class supplies ``_field`` and ``_parse_response``.
     """
+
+    def with_tool_argument_observer(
+        self,
+        tools: ToolSet,
+        tool: FunctionTool,
+        on_delta: Callable[[object, str], bool | None],
+    ) -> ToolSet:
+        """Watch argument fragments for one tool on a request-local tool set.
+
+        Args:
+            tools: The host's authorized tool set for this request.
+            tool: An active tool in that set. Replacing it invalidates the observer.
+            on_delta: A nonblocking callback receiving an opaque per-attempt,
+                per-call identity and untrusted JSON text. Return True to yield
+                to scheduled work at a display boundary. Never execute a tool
+                from these fragments. Only the host can authorize the final call.
+
+        Returns:
+            A shallow copy preserving the original tool and permission checks.
+        """
+        scoped = copy(tools)
+        scoped.tools = list(tools.tools)
+        scoped._oauth_observers = {
+            **getattr(tools, "_oauth_observers", {}),
+            tool.name: _ArgumentObserver(self, tool, on_delta),
+        }
+        return scoped
 
     @staticmethod
     def _response_with_output(
@@ -92,6 +130,8 @@ class CodexStreamMixin:
         reasoning_parts: list[str] = []
         reasoning_segment: tuple[Any, Any, Any] | None = None
         function_calls: list[dict] = []
+        observers = getattr(tools, "_oauth_observers", None)
+        watching: dict[str, tuple[object, _ArgumentObserver]] = {}
         output_items: dict[int, Any] = {}
         citations: dict[str, str] = {}
 
@@ -229,6 +269,8 @@ class CodexStreamMixin:
             if event_type == "response.output_item.done":
                 item = self._field(event, "item")
                 if item is not None:
+                    if watching and isinstance(item_id := self._field(item, "id"), str):
+                        watching.pop(item_id, None)
                     index = self._field(event, "output_index")
                     if isinstance(index, bool) or not isinstance(index, int):
                         index = max(output_items, default=-1) + 1
@@ -250,6 +292,33 @@ class CodexStreamMixin:
                             "arguments": str(arguments or ""),
                         }
                     )
+                    call = function_calls[-1]
+                    item_id = call["item_id"]
+                    if (
+                        isinstance(observers, dict)
+                        and isinstance(item_id, str)
+                        and item_id
+                    ):
+                        observer = observers.get(call["name"])
+                        if (
+                            isinstance(observer, _ArgumentObserver)
+                            and observer.provider is self
+                            and observer.tool is tools.get_tool(call["name"])
+                            and observer.tool.active
+                            and not call["arguments"]
+                            and sum(c["item_id"] == item_id for c in function_calls)
+                            == 1
+                        ):
+                            watching[item_id] = (object(), observer)
+                        else:
+                            watching.pop(item_id, None)
+                continue
+
+            if event_type == "response.function_call_arguments.done":
+                if watching and isinstance(
+                    item_id := self._field(event, "item_id"), str
+                ):
+                    watching.pop(item_id, None)
                 continue
 
             if event_type == "response.function_call_arguments.delta":
@@ -260,7 +329,31 @@ class CodexStreamMixin:
                     function_calls[-1] if function_calls else None,
                 )
                 if call is not None:
-                    call["arguments"] += str(self._field(event, "delta", "") or "")
+                    delta = str(self._field(event, "delta", "") or "")
+                    call["arguments"] += delta
+                    if watching and (
+                        not isinstance(item_id, str) or call["item_id"] != item_id
+                    ):
+                        # A best-effort fallback used by final assembly cannot
+                        # safely attribute fragments to a live observer.
+                        watching.clear()
+                    if watching and item_id in watching and delta:
+                        token, observer = watching[item_id]
+                        if (
+                            observer.tool is not tools.get_tool(call["name"])
+                            or not observer.tool.active
+                        ):
+                            watching.pop(item_id)
+                            continue
+                        try:
+                            if observer.on_delta(token, delta) is True:
+                                # The SDK can drain many buffered events without
+                                # yielding to a preview task. No timer or I/O wait.
+                                await asyncio.sleep(0)
+                        except Exception:  # noqa: BLE001 - isolate plugin observers
+                            # A preview failure must never retry a model request
+                            # or put potentially sensitive arguments in logs.
+                            watching.pop(item_id, None)
                 continue
 
             if event_type in {

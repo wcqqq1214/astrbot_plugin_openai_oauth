@@ -1,5 +1,25 @@
 # Changelog
 
+## [v2.11.0] - 2026-12-22
+
+### 新增
+
+- 支持插件通过 `with_tool_argument_observer` 在当前请求中订阅指定工具的流式参数。回调只接收本次调用的标识和未校验的 JSON 片段。重试、并行调用和其他提供商相互隔离。
+- 已排队的预览可在参数接收期间运行。预览异常不会触发模型重试。工具最终参数、权限检查和实际执行仍由 AstrBot 处理。
+
+### 优化
+
+- 对 GPT-6.2 及更高版本，将系统提示词放在 `input` 的首条 `developer` 消息中，让多轮对话和工具调用更容易复用提示词缓存。其他模型沿用原有请求格式。
+
+### Added
+
+- Let plugins use `with_tool_argument_observer` to observe one active tool on a request-local tool set. A callback receives an opaque call identity and untrusted JSON fragments. Retries, concurrent calls and providers are isolated.
+- Allow queued previews to run during argument delivery. A failed observer cannot trigger a model retry. AstrBot retains the final arguments, permission checks and tool execution.
+
+### Improved
+
+- For GPT-6.2 and later, send system instructions as the first `developer` message in `input` to improve prompt cache reuse across turns and tool calls. Other models keep their existing request format.
+
 ## [v2.10.1] - 2026-12-21
 
 ### 修复
