@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from astrbot.api import logger
@@ -30,6 +31,37 @@ _SUPPORTED_SERVICE_TIERS = frozenset({"priority", "ultrafast"})
 # Call IDs from other providers can exceed the backend's 64-character limit.
 _CALL_ID_LIMIT = 64
 _reported_unsupported_params: set[str] = set()
+
+
+def prepend_cacheable_instructions(
+    model: str, payloads: dict[str, Any], extra_body: dict[str, Any]
+) -> None:
+    """Keep instructions in the cached prefix on GPT-6.2 and later.
+
+    These models append top-level instructions after the changing input.
+    Follow Magpie's InstructionsAfterInput rule and honor SDK body overrides.
+    """
+    name = model.rsplit("/", 1)[-1].lower()
+    version = re.match(r"^gpt-([0-9]+)(?:\.([0-9]+))?(?:$|-)", name)
+    if not version or tuple(map(int, version.groups("0"))) < (6, 2):
+        return
+
+    instructions = extra_body.get("instructions", payloads.get("instructions"))
+    body = extra_body if "input" in extra_body else payloads
+    items = body.get("input")
+    if not isinstance(instructions, str) or not instructions.strip():
+        return
+    if not isinstance(items, list):
+        return
+
+    payloads.pop("instructions", None)
+    extra_body.pop("instructions", None)
+    developer = {
+        "type": "message",
+        "role": "developer",
+        "content": [{"type": "input_text", "text": instructions}],
+    }
+    body["input"] = [developer, *items]
 
 
 def bound_call_id(call_id: Any) -> Any:

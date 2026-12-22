@@ -475,6 +475,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             payloads["tools"] = configured_tools
             payloads["tool_choice"] = choice if configured_tools else "none"
 
+        codex_request.prepend_cacheable_instructions(
+            self._effective_model(payloads), payloads, extra_body
+        )
         choice = extra_body.get("tool_choice", payloads.get("tool_choice"))
         bot = bot_citations.for_request(
             [] if choice == "none" else extra_body.get("tools", payloads.get("tools"))

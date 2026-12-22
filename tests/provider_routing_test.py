@@ -330,6 +330,66 @@ class RoutingFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class RoutingTests(RoutingFixture):
+    async def test_instruction_position_follows_the_wire_model(self):
+        for model, override, prepend in (
+            ("gpt-6.2", None, True),
+            ("gpt-6.3-astra", None, True),
+            ("openai/GPT-6.10-sol", None, True),
+            ("gpt-6.1-terra", "gpt-7", True),
+            ("gpt-6.3-astra", "gpt-6.1-terra", False),
+            ("gpt-6-sol", None, False),
+            ("gpt-5.6", None, False),
+            ("gpt-6.2preview", None, False),
+            ("unknown", None, False),
+        ):
+            with self.subTest(model=model, override=override):
+                self.provider.provider_config["custom_extra_body"] = (
+                    {"model": override} if override else {}
+                )
+                await self.provider.text_chat(
+                    prompt="Hello", system_prompt="  Keep whitespace.\n", model=model
+                )
+                body = json.loads(self.requests[-1][1].content)
+                self.assertEqual(body["model"], override or model)
+                if prepend:
+                    self.assertNotIn("instructions", body)
+                    self.assertEqual(
+                        body["input"].pop(0),
+                        {
+                            "type": "message",
+                            "role": "developer",
+                            "content": [
+                                {"type": "input_text", "text": "  Keep whitespace.\n"}
+                            ],
+                        },
+                    )
+                else:
+                    self.assertEqual(body["instructions"], "  Keep whitespace.\n")
+                self.assertEqual([m["role"] for m in body["input"]], ["user"])
+
+    async def test_cached_instructions_include_search_guidance_once(self):
+        extra = {"instructions": "Override", "reasoning_effort": "high"}
+        self.provider.provider_config["custom_extra_body"] = extra
+        with (
+            patch.object(runtime, "native_web_search_enabled", return_value=True),
+            patch.object(
+                provider_module.scoped_search,
+                "routing_instructions",
+                return_value="Search",
+            ),
+        ):
+            await self.provider.text_chat(
+                prompt="Hello", system_prompt="Original", model="gpt-6.2-sol"
+            )
+        body = json.loads(self.requests[-1][1].content)
+        self.assertNotIn("instructions", body)
+        self.assertEqual(body["input"][0]["content"][0]["text"], "Override\n\nSearch")
+        self.assertEqual(body["tools"][0]["type"], "web_search")
+        self.assertEqual(body["reasoning"]["effort"], "high")
+        self.assertEqual(
+            extra, {"instructions": "Override", "reasoning_effort": "high"}
+        )
+
     async def test_transport_is_reused_per_source_until_account_changes(self):
         self.provider._source_id = "same"
         await self.collect()
