@@ -6,6 +6,9 @@ version: 2.11.0
 author: wcqqq1214
 repo: https://github.com/wcqqq1214/astrbot_plugin_openai_oauth
 category: provider_adapter
+links:
+  homepage: https://github.com/wcqqq1214/astrbot_plugin_openai_oauth
+  issues: https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/issues
 tags:
   - LLM
   - provider
