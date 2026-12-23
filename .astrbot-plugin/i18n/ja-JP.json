@@ -5,7 +5,7 @@
     "short_desc": "API キーなしで ChatGPT サブスクリプションを使って AstrBot とチャット。",
     "desc": "ローカル Codex やデバイスコードでのログイン、複数アカウント管理、利用枠の確認、自動切替に対応。"
   },
-  "pages": {
+  "views": {
     "providers": {
       "title": "プロバイダー",
       "description": "ChatGPT アカウント、ルーティング設定、サブスクリプション利用枠を管理します。"

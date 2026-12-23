@@ -10,7 +10,7 @@ from typing import Any
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.provider import LLMResponse, ProviderRequest
-from astrbot.api.star import Context, Star, register
+from astrbot.api.star import Context, Star
 from astrbot.core.message.components import Image
 from astrbot.core.star.filter.command import GreedyStr
 
@@ -46,12 +46,6 @@ async def _resolve_reply_language(plugin_obj: Any, event: AstrMessageEvent) -> s
     )
 
 
-@register(
-    "astrbot_plugin_openai_oauth",
-    "wcqqq1214",
-    "用 ChatGPT 订阅在 AstrBot 聊天，无需 API Key。",
-    "2.11.0",
-)
 class OpenAI_OAuth_Plugin(Star):
     def __init__(
         self,

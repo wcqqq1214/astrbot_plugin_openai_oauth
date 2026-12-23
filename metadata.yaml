@@ -11,8 +11,11 @@ tags:
   - provider
   - openai
   - oauth
-astrbot_version: ">=4.27.1"
+astrbot_version: ">=4.30.5"
 views:
+  - name: providers
+    target: plugin_page
+    icon: views/providers/icons/codex-color.svg
   - name: image_progress
     target: chat_message
     title: GPT Image
