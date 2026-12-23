@@ -55,7 +55,7 @@ class Element {
   }
 }
 const html = readFileSync(
-  new URL("../views/providers/index.html", import.meta.url),
+  new URL("../pages/providers/index.html", import.meta.url),
   "utf8",
 );
 const ids = new Map(
@@ -187,12 +187,12 @@ const navigator = {
 // it as one function body, so inline the dictionary in place of the import.
 const STRINGS_IMPORT = 'import { strings } from "./strings.js";\n';
 const appSource = readFileSync(
-  new URL("../views/providers/app.js", import.meta.url),
+  new URL("../pages/providers/app.js", import.meta.url),
   "utf8",
 );
 assert.ok(appSource.startsWith(STRINGS_IMPORT), "app.js imports its translations");
 const stringsSource = readFileSync(
-  new URL("../views/providers/strings.js", import.meta.url),
+  new URL("../pages/providers/strings.js", import.meta.url),
   "utf8",
 );
 assert.match(stringsSource, /^export const strings = \{$/m);
@@ -1687,7 +1687,7 @@ for (const [locale, key, localName] of cases) {
   assert.equal(read("error"), translated.strings.ja.failedLogin);
   await click(ids.get("close-login"));
   const native = JSON.parse(readFileSync(new URL(`../.astrbot-plugin/i18n/${locale}.json`, import.meta.url), "utf8"));
-  assert.equal(native.views.providers.title, dictionary.title);
+  assert.equal(native.pages.providers.title, dictionary.title);
   assert.ok(native.metadata.display_name && native.metadata.desc && native.metadata.short_desc);
   assert.ok(native.config.codex_auth_path.description);
   assert.ok(native.config.codex_auth_path.hint.includes("$CODEX_HOME/auth.json"));

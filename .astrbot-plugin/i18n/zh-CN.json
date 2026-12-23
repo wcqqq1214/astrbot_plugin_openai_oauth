@@ -5,7 +5,7 @@
     "short_desc": "用 ChatGPT 订阅在 AstrBot 聊天，无需 API Key。",
     "desc": "支持本地 Codex 与设备码登录，可管理多账号、查看额度及自动回退。"
   },
-  "views": {
+  "pages": {
     "providers": {
       "title": "Providers",
       "description": "管理 ChatGPT 账号、路由设置与订阅额度。"

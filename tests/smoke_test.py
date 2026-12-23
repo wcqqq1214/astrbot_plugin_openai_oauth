@@ -184,7 +184,6 @@ def main() -> int:
     ].default_config_tmpl = runtime._build_default_source_config()
     prefix = "data.plugins.astrbot_plugin_openai_oauth"
     metadata = star_map[module.__name__]
-    metadata.name = "astrbot_plugin_openai_oauth"
     metadata.root_dir_name = "astrbot_plugin_openai_oauth"
     metadata.reserved = False
     manager = object.__new__(PluginManager)

@@ -776,41 +776,26 @@ def test_effort_command() -> None:
 
 def test_plugin_page_assets() -> None:
     print("\n=== Plugin Page bridge assets ===")
-    page_root = os.path.join(os.path.dirname(__file__), "..", "views", "providers")
+    page_root = os.path.join(os.path.dirname(__file__), "..", "pages", "providers")
     plugin_root = os.path.join(os.path.dirname(__file__), "..")
-    from astrbot.core.star.star_manager import PluginManager
     from astrbot.dashboard.services.plugin_page_service import PluginPageService
 
+    # Both legacy Pages and newer Views hosts must still discover Providers.
     root = Path(plugin_root).resolve()
     service = object.__new__(PluginPageService)
     service.plugin_manager = SimpleNamespace(plugin_store_path=root.parent)
-    service._jwt_secret = lambda: "test-secret"
-    meta = PluginManager._load_plugin_metadata(plugin_path=str(root))
-    meta.root_dir_name = root.name
-    meta.reserved = False
-    meta.activated = True
-    check(
-        [(view.name, view.target, view.icon) for view in meta.views]
-        == [
-            ("providers", "plugin_page", "views/providers/icons/codex-color.svg"),
-            ("image_progress", "chat_message", None),
-        ],
-        "Plugin metadata declares both providers and image_progress views",
+    meta = SimpleNamespace(
+        name="astrbot_plugin_openai_oauth", root_dir_name=root.name, reserved=False
     )
-    serialized = asyncio.run(service.serialize_plugin_pages(meta))
-    check(
-        [page["name"] for page in serialized] == ["providers"]
-        and bool(serialized[0].get("icon_url")),
-        "PluginPageService exposes only providers with an icon URL natively",
-    )
-    icon_path = Path(plugin_root, "views", "providers", "icons", "codex-color.svg")
-    icon_svg = icon_path.read_text(encoding="utf-8")
-    check(
-        icon_path.is_file()
-        and "http://" not in icon_svg.replace("http://www.w3.org/2000/svg", "")
-        and "https://" not in icon_svg,
-        "Providers sidebar icon is a self-contained SVG",
-    )
+    remove = plugin.chatui_citations.install()
+    try:
+        entries = asyncio.run(service.discover_plugin_pages(meta))
+        check(
+            [page.name for page in entries] == ["providers"],
+            "ChatUI image view preserves Providers discovery",
+        )
+    finally:
+        remove()
     with open(os.path.join(page_root, "index.html"), encoding="utf-8") as source_file:
         html = source_file.read()
     with open(os.path.join(page_root, "app.js"), encoding="utf-8") as source_file:

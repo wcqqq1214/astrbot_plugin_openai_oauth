@@ -5,7 +5,7 @@
     "short_desc": "Use your ChatGPT subscription in AstrBot without an API key.",
     "desc": "Sign in via local Codex or device code, manage multiple accounts, check quotas, and enable automatic fallback."
   },
-  "views": {
+  "pages": {
     "providers": {
       "title": "Providers",
       "description": "Manage ChatGPT accounts, routing settings, and subscription quotas."

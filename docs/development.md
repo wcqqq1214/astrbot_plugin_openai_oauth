@@ -15,7 +15,7 @@
 - `credential_store.py`, `credential_seal.py`, `local_codex.py`, `provider_registry.py`, `provider_routing.py`: credential coordination, Fernet sealing, local Codex sync, account registry/migration, and routing budgets.
 - `source_editor.py`, `model_editor.py`: AstrBot source-write guard and model-account selector hooks.
 
-WebUI assets live under `views/providers/` (translations in `strings.js`). See [the routing & API guide](provider-routing-api.md) for endpoint and dispatch details, and [screenshot notes](../images/README.md) for README capture setup.
+WebUI assets live under `pages/providers/` (translations in `strings.js`). See [the routing & API guide](provider-routing-api.md) for endpoint and dispatch details, and [screenshot notes](../images/README.md) for README capture setup.
 
 ## Streaming tool arguments
 
