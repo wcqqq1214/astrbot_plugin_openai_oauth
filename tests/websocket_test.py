@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent))
 from aiohttp import web
 from astrbot.core.agent.tool import FunctionTool, ToolSet
+from openai.types.responses import Response
 from provider_routing_test import (
     RoutingFixture,
     oauth,
@@ -246,7 +247,9 @@ class WebSocketTests(RoutingFixture):
             return [r async for r in stream]
 
     async def test_reuse_incremental_then_modified_history(self):
-        await self.ask()
+        first = await self.ask()
+        self.assertIsInstance(first[-1].raw_completion, Response)
+        self.assertEqual(first[-1].raw_completion.output[0].content[0].text, "ok")
         await self.ask(HISTORY)
         await self.ask([{**USER, "content": "edit"}, ASSISTANT, NEXT])
         self.assertEqual(len(self.upgrades), 1)

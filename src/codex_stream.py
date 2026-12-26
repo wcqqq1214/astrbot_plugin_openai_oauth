@@ -15,6 +15,7 @@ import astrbot.core.message.components as Comp
 from astrbot.api.event import MessageChain
 from astrbot.core.exceptions import EmptyModelOutputError
 from astrbot.core.provider.entities import LLMResponse, TokenUsage
+from openai.types.responses import Response
 
 from . import bot_citations, chatui_citations, messages, oauth
 
@@ -426,6 +427,10 @@ class CodexStreamMixin:
                         else {}
                     )
                     if completed_output:
+                        # AstrBot exposes this object on LLMResponse.raw_completion.
+                        # Construct the SDK model only once, at the terminal event.
+                        if isinstance(event_response, dict):
+                            event_response = Response.model_construct(**event_response)
                         try:
                             final = await self._parse_response(
                                 event_response, tools, **parse_options

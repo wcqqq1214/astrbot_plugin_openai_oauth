@@ -10,6 +10,7 @@
 ### 优化与修复
 
 - 在终态后限时读完 SSE 尾部，让 HTTP 连接可以再次使用。凭证轮换时保留正在使用的旧租约，避免并发替换造成连接泄漏。
+- SSE 继续使用 OpenAI SDK 处理流式分帧和错误。直接读取中间事件的 JSON 字段，减少密集正文和工具参数的解析开销。完整终态保留 SDK 响应对象。
 - 两种协议共用原有推理、正文、工具参数预览与用量统计。已推送工具参数或开始原生工具后遇到中断时避免重复生成。
 - 内置 Codex 客户端版本更新至 `0.180.0`。模型与推理强度设置保持不变。
 
@@ -21,6 +22,7 @@
 ### Improved and fixed
 
 - Bound the final SSE drain so the HTTP pool can reuse connections. Keep active leases valid during credential rotation and avoid leaking clients during concurrent replacements.
+- Read intermediate SSE events as JSON with the OpenAI SDK to reduce the cost of processing bursts of text or tool arguments. Preserve SDK framing, error handling and the final response object.
 - Preserve reasoning, text, argument previews and usage accounting across transports. Avoid replay after tool argument delivery or hosted tool activity.
 - Updated the built-in Codex client version to `0.180.0`. Existing model and reasoning settings are unchanged.
 

@@ -20,6 +20,7 @@ import httpx
 from aiohttp import web
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from openai import APIError, AsyncOpenAI
+from openai.types.responses import Response
 
 module = importlib.import_module(f"{PLUGIN_ROOT.name}.main")
 credential_store = importlib.import_module(f"{module.__package__}.src.credential_store")
@@ -42,6 +43,90 @@ SUCCESS = [
 
 
 class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dictionary_stream_matches_sdk_request_and_extension_events(self):
+        captured = []
+        extension = {
+            "type": "codex.rate_limits",
+            "rate_limits": {"primary": {"used_percent": 8}},
+        }
+
+        def handle(request):
+            captured.append(request)
+            return httpx.Response(
+                200,
+                text="".join(
+                    f"data: {json.dumps(event)}\n\n" for event in [extension, *SUCCESS]
+                ),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        body = {
+            "model": "test-model",
+            "stream": True,
+            "store": False,
+            "prompt_cache_key": "room",
+            "reasoning": {"effort": "high", "summary": "auto"},
+            "include": ["reasoning.encrypted_content"],
+            "input": [
+                {"type": "message", "role": "developer", "content": "instructions"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "示例"},
+                        {
+                            "type": "input_image",
+                            "image_url": "data:image/png;base64,AA==",
+                        },
+                    ],
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call",
+                    "name": "lookup",
+                    "arguments": "{}",
+                },
+                {"type": "function_call_output", "call_id": "call", "output": "result"},
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "name": "lookup",
+                    "parameters": {"type": "object"},
+                    "strict": False,
+                }
+            ],
+            "tool_choice": "auto",
+        }
+        headers = {"session-id": "room", "thread-id": "room"}
+        async with AsyncOpenAI(
+            api_key="test",
+            default_headers={"OpenAI-Beta": "responses=experimental"},
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+        ) as client:
+            async with await client.responses.create(
+                **body, extra_body={"backend_option": True}, extra_headers=headers
+            ) as typed:
+                typed_events = [e async for e in typed]
+            async with await module.ProviderOpenAICodex._create_sse(
+                client, {**body, "backend_option": True}, headers
+            ) as plain:
+                events = [e async for e in plain]
+        self.assertEqual(events, [extension, *SUCCESS])
+        self.assertEqual(typed_events[1].delta, events[1]["delta"])
+        first, second = captured
+        self.assertEqual(first.url, second.url)
+        self.assertEqual(first.method, second.method)
+        self.assertEqual(json.loads(first.content), json.loads(second.content))
+        for key in (
+            *headers,
+            "accept",
+            "user-agent",
+            "content-type",
+            "openai-beta",
+            "authorization",
+        ):
+            self.assertEqual(first.headers[key], second.headers[key])
+
     async def run_stream(
         self,
         attempts,
@@ -135,6 +220,33 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output[-1].completion_text, "ok")
         self.assertEqual(delays, [1])
 
+    async def test_fast_stream_preserves_typed_terminal_response(self):
+        message = {
+            "type": "message",
+            "id": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": "ok", "annotations": []}],
+        }
+        terminal = {
+            "type": "response.completed",
+            "response": {
+                "id": "reply",
+                "status": "completed",
+                "output": [message],
+                "usage": {"input_tokens": 100, "output_tokens": 4},
+                "backend_extension": "kept",
+            },
+        }
+        _, items, error, _ = await self.run_stream([[SUCCESS[0], terminal]])
+        self.assertIsNone(error)
+        self.assertEqual([x.completion_text for x in items], ["ok", "ok"])
+        raw = items[-1].raw_completion
+        self.assertIsInstance(raw, Response)
+        self.assertEqual(raw.output[0].content[0].text, "ok")
+        self.assertEqual(raw.usage.input_tokens, 100)
+        self.assertEqual(raw.backend_extension, "kept")
+
     async def test_partial_tool_arguments_or_hosted_search_prevent_retry(self):
         for exposed in (
             {"type": "response.function_call_arguments.delta", "delta": '{"x":'},
@@ -161,6 +273,8 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
             try:
                 for event in SUCCESS:
                     await stream.write(f"data: {json.dumps(event)}\n\n".encode())
+                if len(sockets) == 1:
+                    await stream.write(b'data: {"type":"response.metadata"}\n\n')
                 if len(sockets) == 3:
                     await release.wait()
                 await stream.write_eof()

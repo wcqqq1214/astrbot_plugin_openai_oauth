@@ -304,6 +304,20 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             ),
         )
 
+    @staticmethod
+    async def _create_sse(client: Any, body: dict, headers: dict) -> AsyncStream:
+        # Use the SDK's SSE framing, error mapping and transport. The common
+        # consumer already reads dictionaries, so avoid constructing hundreds
+        # of generated event models when the server flushes a burst of deltas.
+        return await client.post(
+            "/responses",
+            cast_to=object,
+            body=body,
+            options={"headers": headers},
+            stream=True,
+            stream_cls=AsyncStream[object],
+        )
+
     async def terminate(self) -> None:
         await self._socket_pool.close()
         await self._transport_pool.close()
@@ -616,6 +630,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             "prompt_cache_key"
         )
         session_headers = codex_request.session_headers(cache_key)
+        body = {**payloads, **extra_body, "stream": True, "store": False}
 
         max_attempts = _attempt_limit(request_max_retries)
         attempts = 0
@@ -643,21 +658,24 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         @asynccontextmanager
         async def open_stream():
             if route is not None:
-                body = {**payloads, **extra_body, "stream": True, "store": False}
                 async with self._socket_pool.stream(route, body, validate) as events:
                     if events is not None:
                         yield events
                         return
                 if validate:
                     validate()
-            stream = await request_client.responses.create(
-                **deepcopy(payloads),
-                stream=True,
-                extra_body=deepcopy(extra_body),
-                **({"extra_headers": session_headers} if session_headers else {}),
+            stream = await self._create_sse(
+                request_client, deepcopy(body), session_headers
             )
             try:
                 yield stream
+                # HTTP/1.1 is reusable only after the SDK reaches EOF. Bound
+                # this wait after the terminal event, never between deltas.
+                if isinstance(stream, AsyncStream):
+                    with suppress(Exception):
+                        async with asyncio.timeout(0.1):
+                            async for _ in stream:
+                                pass
             finally:
                 await stream.close()
 
@@ -733,14 +751,6 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                             yield response
                         else:
                             return
-                    # The SDK stops at our terminal event with the HTTP chunk
-                    # terminator still unread. Reach EOF to release an HTTP/1.1
-                    # connection back to httpcore without delaying any delta.
-                    if isinstance(stream, AsyncStream):
-                        # A malformed trailer cannot invalidate a complete answer.
-                        with suppress(Exception):
-                            async with asyncio.timeout(0.1):
-                                await anext(stream, None)
                     consuming = False
                 # The agent closes the iterator as soon as it receives the final response.
                 yield response

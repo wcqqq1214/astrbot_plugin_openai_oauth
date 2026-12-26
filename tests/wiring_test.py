@@ -597,7 +597,7 @@ def test_payload_conversion_and_stream_usage() -> None:
 
     class _RequestClient:
         def __init__(self, stream) -> None:
-            self.responses = SimpleNamespace(create=mock.AsyncMock(return_value=stream))
+            self.post = mock.AsyncMock(return_value=stream)
 
     stream = _FakeStream(
         [
@@ -667,9 +667,7 @@ def test_session_effort_request_override() -> None:
 
     class _RequestClient:
         def __init__(self) -> None:
-            self.responses = SimpleNamespace(
-                create=mock.AsyncMock(return_value=_FakeStream())
-            )
+            self.post = mock.AsyncMock(return_value=_FakeStream())
 
     async def collect(provider, session_effort: str | None) -> dict:
         request_client = _RequestClient()
@@ -688,7 +686,7 @@ def test_session_effort_request_override() -> None:
                     session_effort=session_effort,
                 )
             ]
-        return request_client.responses.create.call_args.kwargs["extra_body"]
+        return request_client.post.call_args.kwargs["body"]
 
     provider = ProviderOpenAICodex(
         make_config(
