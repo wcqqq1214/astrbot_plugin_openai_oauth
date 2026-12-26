@@ -260,13 +260,19 @@ class SocketStream:
             status = event.get("status") or event.get("status_code")
             if not status and isinstance(error, dict):
                 status = error.get("status") or error.get("status_code")
-            if not self.created:
-                if status == 413 or code == "payload_too_large":
-                    raise _MessageTooLarge("Codex rejected a large WebSocket message.")
-                if status == 426 or code == "websocket_connection_limit_reached":
-                    raise UnsupportedSocketRequest(
-                        "Codex refused this WebSocket request."
+            too_large = status == 413 or code == "payload_too_large"
+            if (
+                too_large
+                or status == 426
+                or code == "websocket_connection_limit_reached"
+            ):
+                if self.created:
+                    raise StreamInterrupted(
+                        "Codex refused a WebSocket after response creation."
                     )
+                if too_large:
+                    raise _MessageTooLarge("Codex rejected a large WebSocket message.")
+                raise UnsupportedSocketRequest("Codex refused this WebSocket request.")
             if isinstance(status, int) and 400 <= status < 600:
                 raise SocketStatusError(status, {"error": error})
             return event

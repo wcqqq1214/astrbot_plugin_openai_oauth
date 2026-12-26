@@ -1331,11 +1331,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 if localized is not None:
                     exc.args = (localized,)
                 raise
-            # AstrBot can fall back after an exception even after a stream chunk.
-            # A terminal error response preserves its no-replay branch instead.
-            yield LLMResponse(
-                role="err",
-                completion_text=messages.text(
-                    "stream.interrupted", lang=reply_language
-                ),
-            )
+            # AstrBot can retry on exceptions or on an error before any chunk.
+            # A tool may have started before the first text or reasoning delta.
+            message = messages.text("stream.interrupted", lang=reply_language)
+            if not emitted:
+                yield LLMResponse(role="err", completion_text=message, is_chunk=True)
+            yield LLMResponse(role="err", completion_text=message)

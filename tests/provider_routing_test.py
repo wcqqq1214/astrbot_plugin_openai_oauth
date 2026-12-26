@@ -101,6 +101,15 @@ AUTH_FAILURES = (
 
 
 class RoutingFixture(unittest.IsolatedAsyncioTestCase):
+    def assert_interrupted_stream(self, items):
+        self.assertEqual(
+            [(r.role, r.is_chunk) for r in items],
+            [("err", True), ("err", False)],
+        )
+        self.assertTrue(items[0].completion_text)
+        self.assertEqual(items[0].completion_text, items[-1].completion_text)
+        self.assertFalse(any(item.tools_call_ids for item in items))
+
     async def asyncSetUp(self):
         def source(sid, account, **extra):
             return {
@@ -486,7 +495,7 @@ class RoutingTests(RoutingFixture):
         await self.collect()
         self.assertEqual(self.requested(), ["local", "other", "other"])
 
-    async def tool_quota(self, *, observer=None, hosted=False):
+    def tool_quota_stream(self, *, observer=None, hosted=False):
         tool = FunctionTool(name="lookup_order", description="Lookup", parameters={})
         tools = ToolSet(tools=[tool])
         if observer is not None:
@@ -518,15 +527,15 @@ class RoutingTests(RoutingFixture):
                 headers={"content-type": "text/event-stream"},
             )
         ]
-        return [
-            item
-            async for item in self.provider.text_chat_stream(
-                prompt="look up an order",
-                session_id="room",
-                func_tool=tools,
-                request_max_retries=4,
-            )
-        ]
+        return self.provider.text_chat_stream(
+            prompt="look up an order",
+            session_id="room",
+            func_tool=tools,
+            request_max_retries=4,
+        )
+
+    async def tool_quota(self, **kwargs):
+        return [item async for item in self.tool_quota_stream(**kwargs)]
 
     async def test_private_tool_arguments_allow_quota_failover(self):
         result = await self.tool_quota()
@@ -544,7 +553,7 @@ class RoutingTests(RoutingFixture):
         observer = Mock(side_effect=ValueError("consumer failed after delivery"))
         result = await self.tool_quota(observer=observer)
         observer.assert_called_once()
-        self.assertEqual([item.role for item in result], ["err"])
+        self.assert_interrupted_stream(result)
         self.assertEqual(self.requested(), ["local"])
         self.usage.assert_awaited_once()
         self.assertEqual(self.coordinator.account_view("same")["status"], "cooling")
@@ -553,7 +562,7 @@ class RoutingTests(RoutingFixture):
 
     async def test_hosted_tool_cools_account_without_replay(self):
         result = await self.tool_quota(hosted=True)
-        self.assertEqual([item.role for item in result], ["err"])
+        self.assert_interrupted_stream(result)
         self.assertEqual(self.requested(), ["local"])
         self.usage.assert_awaited_once()
         self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
@@ -564,7 +573,7 @@ class RoutingTests(RoutingFixture):
         ) as mark:
             result = await self.tool_quota(observer=Mock(return_value=None))
         mark.assert_awaited_once()
-        self.assertEqual([item.role for item in result], ["err"])
+        self.assert_interrupted_stream(result)
         self.assertEqual(self.requested(), ["local"])
 
     async def test_disabled_preferred_does_not_disable_same_account(self):
@@ -1616,36 +1625,51 @@ class RoutingTests(RoutingFixture):
         self.assertTrue(self.output[0].is_chunk)
         self.assertEqual(self.output[-1].role, "err")
 
-    async def test_outer_astrbot_runner_does_not_fallback_after_partial_output(self):
-        from astrbot.core.agent.runners.tool_loop_agent_runner import (
-            ToolLoopAgentRunner,
-        )
-
-        self.outcomes["local"] = ["partial"]
-        self.provider._prepare_chat_payload = AsyncMock(
-            return_value=({"model": "test-model", "input": []}, None)
-        )
+    async def run_with_fallback(self, primary_stream):
         runner = object.__new__(ToolLoopAgentRunner)
         runner.provider = self.provider
         runner._primary_provider = self.provider
         runner.req = ProviderRequest(prompt="test")
         runner.fallback_providers = [
-            SimpleNamespace(provider_config={"id": "must-not-run"})
+            SimpleNamespace(
+                provider_config={"id": "must-not-run"}, get_model=lambda: "fallback"
+            )
         ]
+        runner._fallback_context_limits = {}
         runner.run_context = SimpleNamespace(
             messages=[{"role": "user", "content": "test"}]
         )
         runner._is_stop_requested = lambda: False
         runner._sanitize_malformed_tool_calls = lambda response: None
 
+        attempts = []
+
         async def iterate(**kwargs):
-            self.assertIs(runner.provider, self.provider)
-            async for item in self.provider.text_chat_stream(prompt="test"):
+            attempts.append(runner.provider)
+            async for item in primary_stream:
                 yield item
 
         runner._iter_llm_responses = iterate
         output = [item async for item in runner._iter_llm_responses_with_fallback()]
+        self.assertEqual(attempts, [self.provider])
+        return output
+
+    async def test_outer_astrbot_runner_does_not_fallback_after_partial_output(self):
+        self.outcomes["local"] = ["partial"]
+        self.provider._prepare_chat_payload = AsyncMock(
+            return_value=({"model": "test-model", "input": []}, None)
+        )
+        output = await self.run_with_fallback(
+            self.provider.text_chat_stream(prompt="test")
+        )
         self.assertEqual(output[-1].role, "err")
+        self.assertEqual(self.requested(), ["local"])
+
+    async def test_streaming_runner_does_not_fallback_after_argument_delivery(self):
+        observer = Mock(return_value=None)
+        result = await self.run_with_fallback(self.tool_quota_stream(observer=observer))
+        self.assert_interrupted_stream(result)
+        observer.assert_called_once()
         self.assertEqual(self.requested(), ["local"])
 
     async def test_consumer_close_releases_active_transport_immediately(self):

@@ -93,7 +93,9 @@ class WebSocketTests(RoutingFixture):
                     continue
                 if case == "closed":
                     break
-                if case == "large":
+                if case in ("large", "hold_large"):
+                    if case == "hold_large":
+                        await self.release.wait()
                     await socket.close(code=1009)
                     break
                 if case == "malformed":
@@ -372,9 +374,28 @@ class WebSocketTests(RoutingFixture):
             ]
         ]
         result = await self.public()
-        self.assertEqual([item.role for item in result], ["err"])
+        self.assert_interrupted_stream(result)
         self.assertEqual(len(self.messages), 1)
         self.assertFalse(self.requests)
+
+    async def test_reused_full_request_cannot_accept_the_last_response_again(self):
+        self.incremental = False
+        self.replies = [
+            "ok",
+            [
+                {"type": "response.created", "response": {"id": "r1"}},
+                {"type": "response.output_text.delta", "delta": "stale"},
+                {
+                    "type": "response.completed",
+                    "response": {"id": "r1", "status": "completed", "output": []},
+                },
+            ],
+        ]
+        await self.public()
+        self.assert_interrupted_stream(await self.public())
+        self.assertEqual(len(self.messages), 2)
+        self.assertEqual(len(self.upgrades), 1)
+        self.assertFalse(self.pool._idle or self.requests)
 
     async def test_code_only_service_errors_obey_the_same_retry_budget_as_http(self):
         with patch.object(provider_module.asyncio, "sleep", return_value=None):
@@ -544,7 +565,7 @@ class WebSocketTests(RoutingFixture):
         self.replies = ["wait"]
         with patch.object(ws.aiohttp.ClientWebSocketResponse, "send_str", lose_ack):
             result = await self.public()
-        self.assertEqual([r.role for r in result], ["err"])
+        self.assert_interrupted_stream(result)
         self.assertEqual(len(self.upgrades), 1)
         self.assertEqual(len(self.messages), 1)
         self.assertFalse(self.requests or self.pool._active or self.pool._idle)
@@ -734,6 +755,45 @@ class WebSocketTests(RoutingFixture):
         self.assertEqual(self.messages[-1]["input"], [NEXT])
         self.assertEqual(self.messages[-1]["previous_response_id"], "r1")
 
+    async def test_inflight_size_rejection_cannot_limit_a_new_login(self):
+        self.mode = "websocket"
+        large = [{**USER, "content": "x" * 4096}]
+        self.replies = ["hold_large", "ok", "ok"]
+        old = asyncio.create_task(self.ask(large))
+        try:
+            async with asyncio.timeout(3):
+                await self.opened.wait()
+                self.login["access_token"] += "-rotated"
+                await self.ask()
+        finally:
+            self.release.set()
+            with self.assertRaises(ws.UnsupportedSocketRequest):
+                await old
+        self.mode = "auto"
+        await self.ask(large)
+        self.assertFalse(self.requests or self.pool._failures or self.pool._size_limits)
+        self.assertEqual(len(self.upgrades), 2)
+        self.assertEqual(len(self.messages), 3)
+
+    async def test_size_and_upgrade_refusals_after_creation_never_authorize_replay(
+        self,
+    ):
+        await self.registry.edit("local", routing_mode="auto")
+        for error in (
+            {"type": "error", "status": 413},
+            {"type": "error", "error": {"code": "payload_too_large"}},
+            {"type": "error", "status": 426},
+        ):
+            with self.subTest(error=error):
+                self.pool._failures.clear()
+                before = len(self.messages)
+                self.replies = [
+                    [{"type": "response.created", "response": {"id": "new"}}, error]
+                ]
+                self.assert_interrupted_stream(await self.public())
+                self.assertEqual(len(self.messages), before + 1)
+                self.assertFalse(self.requests or self.pool._size_limits)
+
     async def test_no_replay_on_ambiguous_delivery_or_invalid_history(self):
         for case in (
             "closed",
@@ -750,10 +810,10 @@ class WebSocketTests(RoutingFixture):
                 self.replies = [case]
                 count = len(self.messages)
                 items = await self.public()
-                self.assertEqual(
-                    [r.role for r in items],
-                    ["assistant", "err"] if case == "partial" else ["err"],
-                )
+                if case == "partial":
+                    self.assertEqual([r.role for r in items], ["assistant", "err"])
+                else:
+                    self.assert_interrupted_stream(items)
                 self.assertEqual(len(self.messages), count + 1)
                 self.assertFalse(self.pool._idle)
                 self.assertFalse(self.requests)
