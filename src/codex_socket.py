@@ -26,6 +26,7 @@ _MAX_CONNECTIONS = 100
 _MAX_AGE = 55 * 60
 _IDLE_SECONDS = 120
 _COOLDOWN = 300
+_SIZE_TTL = 600
 _MAX_HANDSHAKE = 15
 _SIZE_HEADER = "x-codex-websocket-max-message-bytes"
 _RESERVED = {
@@ -61,6 +62,10 @@ class ContinuationMiss(RuntimeError):
 
 class UnsupportedSocketRequest(RuntimeError):
     """The peer explicitly refused the request on this WebSocket."""
+
+
+class _MessageTooLarge(UnsupportedSocketRequest):
+    """Only messages at least this large need to use HTTP."""
 
 
 class StreamInterrupted(RuntimeError):
@@ -139,10 +144,12 @@ class _Connection:
     opened: float
     max_bytes: int = _MAX_MESSAGE
     previous: Continuation | None = None
+    last_response_id: str | None = None
     pending: asyncio.Task | None = None
 
     async def close(self) -> None:
         self.previous = None
+        self.last_response_id = None
         if self.pending is not None:
             self.pending.cancel()
             await asyncio.gather(self.pending, return_exceptions=True)
@@ -160,9 +167,7 @@ class _Connection:
                 else:
                     msg = await self.ws.receive()
             if msg.type == aiohttp.WSMsgType.CLOSE and msg.data == 1009:
-                raise UnsupportedSocketRequest(
-                    "The peer rejected a large WebSocket message."
-                )
+                raise _MessageTooLarge("The peer rejected a large WebSocket message.")
             if msg.type != aiohttp.WSMsgType.TEXT:
                 raise StreamInterrupted("Codex WebSocket ended before completion.")
             frame = json.loads(msg.data)
@@ -192,6 +197,29 @@ class SocketStream:
     def __aiter__(self):
         return self
 
+    def _check_error_identity(self, event: dict, response: dict) -> None:
+        # A reused socket can deliver a previous turn's failure after the next
+        # send. Only response.created binds an ID to this request. A protocol
+        # rejection (e.g. previous_response_not_found) can have no ID at all.
+        bound = self.response_id
+        for obj, key in (
+            (event, "response_id"),
+            (response, "id"),
+            (event.get("error"), "response_id"),
+            (response.get("error"), "response_id"),
+        ):
+            if not isinstance(obj, dict) or key not in obj:
+                continue
+            value = obj[key]
+            if (
+                not isinstance(value, str)
+                or not value
+                or (bound is not None and value != bound)
+                or (not self.created and self.conn.last_response_id is not None)
+            ):
+                raise StreamInterrupted("Unbound Codex WebSocket error.")
+            bound = value
+
     async def __anext__(self) -> dict:
         if self.completed:
             raise StopAsyncIteration
@@ -207,10 +235,12 @@ class SocketStream:
         response = event.get("response") or {}
         if not isinstance(response, dict):
             raise StreamInterrupted("Invalid Codex response envelope.")
-        if self.created and (
-            response.get("id", self.response_id) != self.response_id
-            or event.get("response_id", self.response_id) != self.response_id
-            or response.get("previous_response_id", self.previous) != self.previous
+        if response.get("previous_response_id", self.previous) != self.previous or (
+            self.created
+            and (
+                response.get("id", self.response_id) != self.response_id
+                or event.get("response_id", self.response_id) != self.response_id
+            )
         ):
             raise StreamInterrupted("Mismatched Codex response.")
         if self.previous and (
@@ -218,6 +248,7 @@ class SocketStream:
         ):
             raise StreamInterrupted("Mismatched Codex continuation model.")
         if kind in ("error", "response.failed"):
+            self._check_error_identity(event, response)
             error = event.get("error") or response.get("error") or event
             code = error.get("code") if isinstance(error, dict) else None
             if (
@@ -229,11 +260,13 @@ class SocketStream:
             status = event.get("status") or event.get("status_code")
             if not status and isinstance(error, dict):
                 status = error.get("status") or error.get("status_code")
-            if not self.created and (
-                status in (413, 426)
-                or code in ("websocket_connection_limit_reached", "payload_too_large")
-            ):
-                raise UnsupportedSocketRequest("Codex refused this WebSocket request.")
+            if not self.created:
+                if status == 413 or code == "payload_too_large":
+                    raise _MessageTooLarge("Codex rejected a large WebSocket message.")
+                if status == 426 or code == "websocket_connection_limit_reached":
+                    raise UnsupportedSocketRequest(
+                        "Codex refused this WebSocket request."
+                    )
             if isinstance(status, int) and 400 <= status < 600:
                 raise SocketStatusError(status, {"error": error})
             return event
@@ -243,6 +276,7 @@ class SocketStream:
                 or not isinstance(response.get("id"), str)
                 or not response["id"]
                 or response["id"] == self.previous
+                or response["id"] == self.conn.last_response_id
                 or event.get("response_id", response["id"]) != response["id"]
                 or response.get("previous_response_id") != self.previous
             ):
@@ -260,6 +294,7 @@ class SocketStream:
             ):
                 raise StreamInterrupted("Invalid Codex completion.")
             self.completed = True
+            self.conn.last_response_id = self.response_id
             if self.route.incremental and self.route.scope:
                 self.conn.previous = Continuation.completed(self.body, response)
         return event
@@ -281,6 +316,7 @@ class SocketPool:
         self._client: aiohttp.ClientSession | None = None
         self._owners: dict[str, bytes] = {}
         self._failures: dict[str, tuple[int, float]] = {}
+        self._size_limits: dict[str, tuple[int, float]] = {}
         self._idle: dict[_Connection, asyncio.TimerHandle] = {}
         self._active: set[_Connection] = set()
         self._closing: set[asyncio.Task] = set()
@@ -303,6 +339,7 @@ class SocketPool:
             return
         self._owners[source] = owner
         self._failures.pop(source, None)
+        self._size_limits.pop(source, None)
         for conn in list(self._idle):
             if conn.source == source:
                 self._drop(conn)
@@ -323,6 +360,7 @@ class SocketPool:
             await self._client.close()
         self._owners.clear()
         self._failures.clear()
+        self._size_limits.clear()
 
     def _failed(self, route: SocketRoute) -> None:
         if route.owner != self._owners.get(route.source):
@@ -332,7 +370,28 @@ class SocketPool:
             until = asyncio.get_running_loop().time() + _COOLDOWN
         self._failures[route.source] = (count + 1, until)
 
-    def _take(self, route: SocketRoute) -> _Connection | None:
+    def _size_limit(self, source: str) -> int:
+        limit = self._size_limits.get(source)
+        if limit is not None:
+            if asyncio.get_running_loop().time() < limit[1]:
+                return min(limit[0], _MAX_MESSAGE)
+            del self._size_limits[source]
+        return _MAX_MESSAGE
+
+    def _remember_limit(self, route: SocketRoute, max_bytes: int) -> None:
+        if (
+            self._closed
+            or self._owners.get(route.source) != route.owner
+            or max_bytes >= _MAX_MESSAGE
+            or max_bytes > self._size_limit(route.source)
+        ):
+            return
+        self._size_limits[route.source] = (
+            max_bytes,
+            asyncio.get_running_loop().time() + _SIZE_TTL,
+        )
+
+    def _find_idle(self, route: SocketRoute) -> _Connection | None:
         if route.scope is None:
             return None
         for conn in reversed(list(self._idle)):
@@ -349,7 +408,6 @@ class SocketPool:
             ):
                 self._drop(conn)
                 continue
-            self._idle.pop(conn).cancel()
             return conn
         return None
 
@@ -412,6 +470,7 @@ class SocketPool:
         ceiling = _MAX_MESSAGE
         if value.isascii() and value.isdecimal() and len(value) <= 12:
             ceiling = min(ceiling, int(value))
+            self._remember_limit(route, ceiling)
         return _Connection(
             route.source,
             route.owner,
@@ -452,23 +511,28 @@ class SocketPool:
                 raise SocketUnavailable("This request or proxy requires HTTP SSE.")
             yield None
             return
-        conn = self._take(route)
+        # Size the actual wire message (possibly just a continuation). Do not
+        # take a healthy connection away from a later, smaller turn on fallback.
+        conn = self._find_idle(route)
         previous = conn.previous if conn and route.incremental else None
         try:
-            try:
-                wire = previous.extend(body) if previous else body
-                message = _encode(wire)
-                size = len(message.encode())
-            except (ValueError, TypeError, RecursionError):
-                if not route.auto:
-                    raise SocketUnavailable("Unsupported WebSocket request.") from None
-                yield None
-                return
-            if size > _MAX_MESSAGE:
-                if not route.auto:
-                    raise SocketUnavailable("Codex WebSocket request is too large.")
-                yield None
-                return
+            wire = previous.extend(body) if previous else body
+            message = _encode(wire)
+            size = len(message.encode())
+        except (ValueError, TypeError, RecursionError):
+            if not route.auto:
+                raise SocketUnavailable("Unsupported WebSocket request.") from None
+            yield None
+            return
+        if size > self._size_limit(route.source) or (conn and size > conn.max_bytes):
+            if not route.auto:
+                raise SocketUnavailable("Codex WebSocket request is too large.")
+            yield None
+            return
+        # No await between selecting and reserving an idle socket.
+        if conn is not None:
+            self._idle.pop(conn).cancel()
+        try:
             if conn is None:
                 try:
                     conn = await self._connect(route)
@@ -482,6 +546,9 @@ class SocketPool:
                 yield None
                 return
             if size > conn.max_bytes:
+                # A new upgrade advertised a smaller limit. Nothing was sent.
+                self._keep(conn)
+                conn = None
                 if not route.auto:
                     raise SocketUnavailable(
                         "The Codex WebSocket size limit was exceeded."
@@ -507,6 +574,10 @@ class SocketPool:
                 self._active.discard(conn)
                 self._keep(conn)
                 conn = None
+        except _MessageTooLarge:
+            # A 1009/413 establishes an exclusive upper bound for this owner.
+            self._remember_limit(route, size - 1)
+            raise
         except (StreamInterrupted, UnsupportedSocketRequest):
             self._failed(route)
             raise

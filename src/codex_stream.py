@@ -18,6 +18,7 @@ from astrbot.core.provider.entities import LLMResponse, TokenUsage
 from openai.types.responses import Response
 
 from . import bot_citations, chatui_citations, messages, oauth
+from .oauth import StreamEventError
 
 if TYPE_CHECKING:
     from astrbot.core.agent.tool import FunctionTool, ToolSet
@@ -45,23 +46,6 @@ def _may_have_side_effects(kind: str, event: Any, field: Callable) -> bool:
             isinstance(item, str) and item != "function_call" and item.endswith("_call")
         )
     return isinstance(kind, str) and "_call." in kind
-
-
-class StreamEventError(RuntimeError):
-    """An upstream Responses stream reported a failure event."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: Any = None,
-        param: Any = None,
-        body: Any = None,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.param = param
-        self.body = body
 
 
 class CodexStreamMixin:

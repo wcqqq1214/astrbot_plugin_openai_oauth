@@ -10,6 +10,7 @@ import random
 import tempfile
 import time
 from contextlib import ExitStack, aclosing
+from itertools import count
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -36,9 +37,7 @@ async def run():
     case = {}
     rows = []
     request = {"model": "test", "input": [{"role": "user", "content": "fixture"}]}
-    response = {"id": "test", "model": "test", "status": "completed", "output": []}
-    created = json.dumps({"type": "response.created", "response": {"id": "test"}})
-    completed = json.dumps({"type": "response.completed", "response": response})
+    response_ids = count(1)
     added = json.dumps(
         {
             "type": "response.output_item.added",
@@ -70,7 +69,7 @@ async def run():
                 await out.write("".join("data: " + x + "\n\n" for x in events).encode())
 
         async def emit():
-            await send([created, added] if case["args"] else [created])
+            await send([case["created"], added] if case["args"] else [case["created"]])
             await asyncio.sleep(0.02)
             for index, batch in enumerate(case["batches"]):
                 if index:
@@ -78,7 +77,7 @@ async def run():
                 mark.setdefault("server_first", clock())
                 await send(batch)
             mark["server_terminal"] = clock()
-            await send([completed])
+            await send([case["completed"]])
 
         if socket:
             async for msg in out:
@@ -156,7 +155,11 @@ async def run():
             for i, value in enumerate(fragments)
         ]
         batch = 16 if paced else count
+        rid = f"test-{next(response_ids)}"
+        response = {"id": rid, "model": "test", "status": "completed", "output": []}
         case.update(
+            created=json.dumps({"type": "response.created", "response": {"id": rid}}),
+            completed=json.dumps({"type": "response.completed", "response": response}),
             mode="http_sse" if mode == "json_sse" else mode,
             args=args,
             batches=[events[i : i + batch] for i in range(0, count, batch)],

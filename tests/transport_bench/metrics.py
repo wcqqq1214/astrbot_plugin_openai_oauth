@@ -479,8 +479,8 @@ def instrument(stack: ExitStack):
                 )
         return conn
 
-    @wrapper(codex_socket.SocketPool, "_take")
-    def take(original, self, route):
+    @wrapper(codex_socket.SocketPool, "_find_idle")
+    def find_idle(original, self, route):
         trace = current.get()
         start = clock()
         conn = original(self, route)

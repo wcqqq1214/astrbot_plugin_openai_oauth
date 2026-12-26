@@ -87,6 +87,10 @@ class WebSocketTests(RoutingFixture):
                 self.messages.append(data)
                 self.opened.set()
                 case = self.replies.pop(0) if self.replies else "ok"
+                if isinstance(case, list):
+                    for frame in case:
+                        await socket.send_json(frame)
+                    continue
                 if case == "closed":
                     break
                 if case == "large":
@@ -313,6 +317,150 @@ class WebSocketTests(RoutingFixture):
         self.assertEqual(len(self.messages), 2)
         self.assertFalse(self.pool._idle)
 
+    async def test_late_errors_on_a_reused_socket_cannot_replay_or_change_accounts(
+        self,
+    ):
+        await self.registry.edit("local", routing_mode="auto")
+        for incremental, frame in (
+            (False, {"type": "error", "response_id": "r1", "status": 503}),
+            (
+                True,
+                {
+                    "type": "response.failed",
+                    "response": {
+                        "id": "r1",
+                        "status": "failed",
+                        "error": {"code": "usage_limit_reached"},
+                    },
+                },
+            ),
+            (
+                True,
+                {
+                    "type": "error",
+                    "error": {
+                        "response_id": "r1",
+                        "code": "previous_response_not_found",
+                    },
+                },
+            ),
+            (False, {"type": "error", "status": 413, "response_id": "unknown"}),
+            (True, {"type": "error", "response_id": "r1", "status": 401}),
+        ):
+            with self.subTest(frame=frame):
+                self.incremental = incremental
+                self.pool._failures.clear()
+                before = len(self.messages)
+                self.replies = ["ok", [frame]]
+                await self.ask()
+                with self.assertRaises(ws.StreamInterrupted):
+                    await self.ask(HISTORY)
+                self.assertEqual(len(self.messages), before + 2)
+                self.assertFalse(self.pool._idle or self.pool._active or self.requests)
+                self.assertEqual(
+                    self.coordinator.account_view("local")["status"], "ready"
+                )
+                self.usage.assert_not_awaited()
+                self.refresh.assert_not_awaited()
+        self.assertTrue(all(h["originator"] == "local" for h in self.upgrades))
+
+    async def test_stale_nested_error_after_created_is_terminal(self):
+        self.replies = [
+            [
+                {"type": "response.created", "response": {"id": "new"}},
+                {"type": "error", "status": 503, "error": {"response_id": "old"}},
+            ]
+        ]
+        result = await self.public()
+        self.assertEqual([item.role for item in result], ["err"])
+        self.assertEqual(len(self.messages), 1)
+        self.assertFalse(self.requests)
+
+    async def test_code_only_service_errors_obey_the_same_retry_budget_as_http(self):
+        with patch.object(provider_module.asyncio, "sleep", return_value=None):
+            for error in (
+                {"type": "error", "error": {"code": "server_error"}},
+                {"type": "error", "code": "overloaded"},
+                {
+                    "type": "response.failed",
+                    "response": {
+                        "status": "failed",
+                        "error": {"code": "service_unavailable"},
+                    },
+                },
+                {"type": "error", "status": 503, "error": {"code": "server_error"}},
+            ):
+                with self.subTest(error=error):
+                    start = len(self.messages)
+                    self.replies = [[error], "ok"]
+                    result = await self.ask(attempts=2)
+                    self.assertEqual(result[-1].completion_text, "ok")
+                    self.assertEqual(len(self.messages), start + 2)
+                    self.assertEqual(self.messages[-2], self.messages[-1])
+                    self.assertFalse(self.requests)
+            self.replies = [
+                [{"type": "error", "error": {"code": "internal_server_error"}}]
+            ]
+            with self.assertRaises(RuntimeError) as caught:
+                await self.ask(attempts=1)
+            self.assertEqual(oauth.classify_codex_error(caught.exception), "temporary")
+
+    async def test_unknown_and_explicit_client_errors_do_not_retry(self):
+        for error in (
+            {
+                "type": "error",
+                "error": {"code": "invalid_request_error", "message": "try again"},
+            },
+            {"type": "error", "status": 400, "error": {"code": "server_error"}},
+        ):
+            with self.subTest(error=error):
+                start = len(self.messages)
+                self.replies = [[error]]
+                with self.assertRaises(RuntimeError) as caught:
+                    await self.ask()
+                self.assertEqual(oauth.classify_codex_error(caught.exception), "other")
+                self.assertEqual(len(self.messages), start + 1)
+                self.assertFalse(self.requests)
+
+    async def test_unobserved_arguments_allow_ws_quota_failover(self):
+        await self.registry.edit("local", routing_mode="auto")
+        tools = ToolSet(
+            tools=[FunctionTool(name="lookup", description="Lookup", parameters={})]
+        )
+        self.replies = [
+            [
+                {"type": "response.created", "response": {"id": "r1"}},
+                {
+                    "type": "response.output_item.added",
+                    "item": {
+                        "type": "function_call",
+                        "name": "lookup",
+                        "id": "f",
+                        "call_id": "c",
+                        "arguments": "",
+                    },
+                },
+                {
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": "f",
+                    "delta": '{"x":',
+                },
+                {
+                    "type": "error",
+                    "status": 429,
+                    "response_id": "r1",
+                    "error": {"code": "usage_limit_reached"},
+                },
+            ],
+            "ok",
+        ]
+        result = await self.public(func_tool=tools, request_max_retries=4)
+        self.assertEqual(result[-1].completion_text, "ok")
+        self.assertFalse(result[-1].tools_call_ids)
+        self.assertEqual([h["originator"] for h in self.upgrades], ["local", "other"])
+        self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
+        self.usage.assert_awaited_once()
+
     async def test_isolation_even_with_identical_cache_key(self):
         await self.ask()
         await self.ask(HISTORY, session="other")
@@ -509,6 +657,82 @@ class WebSocketTests(RoutingFixture):
         await self.ask()
         self.assertEqual(len(self.upgrades), 1)
         self.assertEqual(self.requested(), ["local", "local"])
+
+    async def test_payload_refusals_skip_only_equally_large_or_larger_messages(self):
+        for index, refusal in enumerate(
+            (
+                "large",
+                [{"type": "error", "status": 413}],
+                [{"type": "error", "error": {"code": "payload_too_large"}}],
+            )
+        ):
+            with self.subTest(refusal=refusal):
+                self.login["access_token"] += "-rotated"
+                self.replies = [refusal, "ok"]
+                large = [{**USER, "content": "字" * 4096}]
+                before = len(self.messages)
+                upgrades = len(self.upgrades)
+                await self.ask(large)
+                await self.ask(large, session="another")
+                await self.ask([{**USER, "content": "x" * 13000}])
+                result = await self.ask()
+                self.assertEqual(result[-1].completion_text, "ok")
+                self.assertEqual(len(self.messages) - before, 2)
+                self.assertEqual(len(self.upgrades) - upgrades, 2)
+                self.assertEqual(self.messages[-1]["input"], [USER])
+                self.assertEqual(self.requested(), ["local"] * (3 * (index + 1)))
+                self.assertEqual(
+                    json.loads(self.requests[-2][1].content)["input"], large
+                )
+                self.assertFalse(self.pool._failures)
+
+    async def test_advertised_size_skips_handshakes_and_preserves_idle_connection(self):
+        self.handshake_headers[ws._SIZE_HEADER] = "1024"
+        large = [{**USER, "content": "x" * 4096}]
+        await self.ask()
+        await self.ask(large)
+        await self.ask(large, session="another")
+        await self.ask(HISTORY)
+        self.assertEqual(len(self.upgrades), 1)
+        self.assertEqual(len(self.messages), 2)
+        self.assertEqual(self.messages[-1]["previous_response_id"], "r1")
+        self.assertEqual(self.requested(), ["local", "local"])
+        self.mode = "websocket"
+        with self.assertRaises(ws.SocketUnavailable):
+            await self.ask(large, session="another")
+        self.assertEqual(len(self.upgrades), 1)
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_size_memory_expires_and_does_not_follow_another_source_or_login(
+        self,
+    ):
+        large = [{**USER, "content": "x" * 4096}]
+        self.replies = ["large"]
+        await self.ask(large)
+        await self.ask(large)
+        self.assertEqual(len(self.upgrades), 1)
+        self.provider._source_id = "other"
+        await self.ask(large)
+        self.assertEqual(self.upgrades[-1]["chatgpt-account-id"], "b")
+        self.provider._source_id = "local"
+        self.login["access_token"] += "-rotated"
+        self.replies = ["large"]
+        with patch.object(ws, "_SIZE_TTL", 0):
+            await self.ask(large)
+        await self.ask(large)
+        self.assertEqual(len(self.upgrades), 4)
+        self.assertEqual(len(self.messages), 4)
+        self.assertEqual(self.requested(), ["local"] * 3)
+
+    async def test_size_check_uses_incremental_wire_bytes(self):
+        large = [{**USER, "content": "x" * 4096}]
+        await self.ask(large)
+        self.replies = ["large", "ok"]
+        await self.ask(large, session="another")
+        await self.ask([*large, ASSISTANT, NEXT])
+        self.assertEqual(self.requested(), ["local"])
+        self.assertEqual(self.messages[-1]["input"], [NEXT])
+        self.assertEqual(self.messages[-1]["previous_response_id"], "r1")
 
     async def test_no_replay_on_ambiguous_delivery_or_invalid_history(self):
         for case in (

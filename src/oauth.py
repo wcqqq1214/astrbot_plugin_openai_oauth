@@ -527,6 +527,23 @@ class CredentialExpiredError(Exception):
     """The upstream rejected the access token; credential recovery is required."""
 
 
+class StreamEventError(RuntimeError):
+    """An upstream Responses stream reported a failure event."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: Any = None,
+        param: Any = None,
+        body: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.param = param
+        self.body = body
+
+
 def _status_code(error: BaseException) -> int | None:
     for attr in ("status_code", "status", "code"):
         value = getattr(error, attr, None)
@@ -648,9 +665,9 @@ def classify_codex_error(error: BaseException) -> str:
         return "rate_limit"
     if status_code in {408, 409, 500, 502, 503, 504, 529}:
         return "temporary"
-    # SSE errors arrive as APIError without an HTTP error status. Only accept
-    # explicit service failures; a generic "try again" is not sufficient.
-    if status_code is None and isinstance(error, APIError):
+    # SDK errors and decoded Responses events can carry just a service code.
+    # Never infer retryability from a generic exception or a "try again" hint.
+    if status_code is None and isinstance(error, (APIError, StreamEventError)):
         if code in {
             "server_error",
             "internal_server_error",
@@ -659,7 +676,11 @@ def classify_codex_error(error: BaseException) -> str:
             "overloaded_error",
         }:
             return "temporary"
-        if not code and "servers are currently overloaded" in message:
+        if (
+            isinstance(error, APIError)
+            and not code
+            and "servers are currently overloaded" in message
+        ):
             return "temporary"
     return "other"
 
