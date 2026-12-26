@@ -760,6 +760,19 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 return
             except Exception as exc:
                 if exposed and not emitted_response:
+                    # A hosted action or a delivered preview forbids replay.
+                    # Still retire an exhausted account for future requests.
+                    if (
+                        snapshot is not None
+                        and oauth.classify_codex_error(exc) == "usage_limit"
+                    ):
+                        try:
+                            await self._subscription_cooldown_error(snapshot)
+                        except Exception as cooldown_exc:  # noqa: BLE001 - preserve the no-replay boundary
+                            logger.warning(
+                                "Could not record the interrupted stream's quota limit: %s",
+                                oauth.safe_error_summary(cooldown_exc),
+                            )
                     raise StreamInterrupted(
                         "Codex stream interrupted after output."
                     ) from None

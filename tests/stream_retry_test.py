@@ -305,10 +305,43 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after["output"][0].content[0].text, "ok")
         self.assertEqual(after["usage"].input_tokens, 100)
 
-    async def test_partial_tool_arguments_or_hosted_search_prevent_retry(self):
+    async def test_unobserved_function_arguments_are_private_until_delivery(self):
+        item = {
+            "type": "function_call",
+            "name": "lookup",
+            "id": "item",
+            "call_id": "call",
+            "arguments": "",
+        }
+        added = {"type": "response.output_item.added", "item": item}
+        tools = ToolSet(
+            tools=[FunctionTool(name="lookup", description="Lookup", parameters={})]
+        )
+        for event in (
+            {
+                "type": "response.function_call_arguments.delta",
+                "item_id": "item",
+                "delta": '{"x":',
+            },
+            {"type": "response.output_item.done", "item": {**item, "arguments": "{}"}},
+        ):
+            with self.subTest(event=event["type"]):
+                requests, output, error, delays = await self.run_stream(
+                    [[added, event, OVERLOAD], SUCCESS], tools=tools
+                )
+                self.assertIsNone(error)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(delays, [1])
+                self.assertEqual(output[-1].completion_text, "ok")
+                self.assertFalse(output[-1].tools_call_ids)
+
+    async def test_hosted_tools_prevent_retry(self):
         for exposed in (
-            {"type": "response.function_call_arguments.delta", "delta": '{"x":'},
-            {"type": "response.output_item.done", "item": {"type": "function_call"}},
+            {"type": "response.output_item.added", "item": {"type": "web_search_call"}},
+            {
+                "type": "response.output_item.done",
+                "item": {"type": "image_generation_call"},
+            },
             {"type": "response.web_search_call.searching"},
         ):
             with self.subTest(event=exposed["type"]):

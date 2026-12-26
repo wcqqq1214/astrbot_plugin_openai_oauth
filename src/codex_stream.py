@@ -36,17 +36,14 @@ class EmptyImageFollowupError(EmptyModelOutputError):
 
 
 def _may_have_side_effects(kind: str, event: Any, field: Callable) -> bool:
-    if kind in (
-        "response.output_text.delta",
-        "response.refusal.delta",
-        "response.function_call_arguments.delta",
-    ):
+    if kind in ("response.output_text.delta", "response.refusal.delta"):
         return bool(field(event, "delta"))
     if kind in ("response.output_item.added", "response.output_item.done"):
         item = field(field(event, "item"), "type")
-        if item == "function_call":
-            return kind == "response.output_item.done"
-        return isinstance(item, str) and item.endswith("_call")
+        # Local functions are executed by AstrBot only after final delivery.
+        return (
+            isinstance(item, str) and item != "function_call" and item.endswith("_call")
+        )
     return isinstance(kind, str) and "_call." in kind
 
 
@@ -182,8 +179,7 @@ class CodexStreamMixin:
 
         async for event in stream:
             event_type = self._field(event, "type", "")
-            # Hosted tools can run without emitting a text chunk. A preview
-            # observer can also publish a card before the final tool call.
+            # Hosted tools can run without emitting a text chunk.
             if on_exposed is not None and _may_have_side_effects(
                 event_type, event, self._field
             ):
@@ -370,6 +366,10 @@ class CodexStreamMixin:
                         ):
                             watching.pop(item_id)
                             continue
+                        # A callback can publish a fragment even if it raises.
+                        # Unobserved arguments stay private to this attempt.
+                        if on_exposed is not None:
+                            on_exposed()
                         try:
                             if observer.on_delta(token, delta) is True:
                                 # The SDK can drain many buffered events without

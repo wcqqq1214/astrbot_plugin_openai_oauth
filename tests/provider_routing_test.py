@@ -25,7 +25,7 @@ from astrbot.core import db_helper
 from astrbot.core.agent.hooks import BaseAgentRunHooks
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
-from astrbot.core.agent.tool import ToolSet
+from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.db.po import PlatformMessageHistory
 from astrbot.core.message.components import Reply
 from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
@@ -456,6 +456,87 @@ class RoutingTests(RoutingFixture):
         self.assertEqual(self.coordinator.account_view("same")["status"], "cooling")
         await self.collect()
         self.assertEqual(self.requested(), ["local", "other", "other"])
+
+    async def tool_quota(self, *, observer=None, hosted=False):
+        tool = FunctionTool(name="lookup_order", description="Lookup", parameters={})
+        tools = ToolSet(tools=[tool])
+        if observer is not None:
+            tools = self.provider.with_tool_argument_observer(tools, tool, observer)
+        events = [
+            {
+                "type": "response.output_item.added",
+                "item": {
+                    "type": "function_call",
+                    "name": tool.name,
+                    "id": "item",
+                    "call_id": "call",
+                    "arguments": "",
+                },
+            },
+            {
+                "type": "response.function_call_arguments.delta",
+                "item_id": "item",
+                "delta": '{"code":',
+            },
+        ]
+        if hosted:
+            events = [{"type": "response.web_search_call.searching", "item_id": "item"}]
+        events.append({"type": "error", "error": {"code": "usage_limit_reached"}})
+        self.outcomes["local"] = [
+            httpx.Response(
+                200,
+                text="".join(f"data: {json.dumps(event)}\n\n" for event in events),
+                headers={"content-type": "text/event-stream"},
+            )
+        ]
+        return [
+            item
+            async for item in self.provider.text_chat_stream(
+                prompt="look up an order",
+                session_id="room",
+                func_tool=tools,
+                request_max_retries=4,
+            )
+        ]
+
+    async def test_private_tool_arguments_allow_quota_failover(self):
+        result = await self.tool_quota()
+        self.assertEqual(self.requested(), ["local", "other"])
+        self.assertEqual(result[-1].completion_text, "other")
+        self.assertFalse(result[-1].tools_call_ids)
+        self.usage.assert_awaited_once()
+        self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
+        await self.collect()
+        self.assertEqual(self.requested(), ["local", "other", "other"])
+
+    async def test_observed_arguments_cool_account_without_replay_even_on_callback_error(
+        self,
+    ):
+        observer = Mock(side_effect=ValueError("consumer failed after delivery"))
+        result = await self.tool_quota(observer=observer)
+        observer.assert_called_once()
+        self.assertEqual([item.role for item in result], ["err"])
+        self.assertEqual(self.requested(), ["local"])
+        self.usage.assert_awaited_once()
+        self.assertEqual(self.coordinator.account_view("same")["status"], "cooling")
+        await self.collect()
+        self.assertEqual(self.requested(), ["local", "other"])
+
+    async def test_hosted_tool_cools_account_without_replay(self):
+        result = await self.tool_quota(hosted=True)
+        self.assertEqual([item.role for item in result], ["err"])
+        self.assertEqual(self.requested(), ["local"])
+        self.usage.assert_awaited_once()
+        self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
+
+    async def test_cooldown_write_failure_cannot_replay_a_preview(self):
+        with patch.object(
+            self.coordinator, "mark_cooling", side_effect=OSError("write failed")
+        ) as mark:
+            result = await self.tool_quota(observer=Mock(return_value=None))
+        mark.assert_awaited_once()
+        self.assertEqual([item.role for item in result], ["err"])
+        self.assertEqual(self.requested(), ["local"])
 
     async def test_disabled_preferred_does_not_disable_same_account(self):
         await self.registry.edit("local", enabled=False)
