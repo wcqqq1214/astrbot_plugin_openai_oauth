@@ -22,6 +22,7 @@ _URL = CODEX_BASE.replace("https://", "wss://", 1) + "/responses"
 _BETA = "responses_websockets=2026-02-06"
 _MAX_MESSAGE = 16 * 1024 * 1024
 _MAX_IDLE = 8
+_MAX_CONNECTIONS = 100
 _MAX_AGE = 55 * 60
 _IDLE_SECONDS = 120
 _COOLDOWN = 300
@@ -241,6 +242,8 @@ class SocketStream:
                 self.created
                 or not isinstance(response.get("id"), str)
                 or not response["id"]
+                or response["id"] == self.previous
+                or event.get("response_id", response["id"]) != response["id"]
                 or response.get("previous_response_id") != self.previous
             ):
                 raise StreamInterrupted("Codex did not confirm the requested history.")
@@ -382,7 +385,9 @@ class SocketPool:
             self._client = aiohttp.ClientSession(
                 cookie_jar=aiohttp.DummyCookieJar(),
                 trace_configs=[trace],
-                connector=aiohttp.TCPConnector(limit=0),
+                # Keep space for ordinary parallelism even when every idle
+                # slot belongs to another session. Bound descriptor use too.
+                connector=aiohttp.TCPConnector(limit=_MAX_CONNECTIONS + _MAX_IDLE),
             )
         try:
             async with asyncio.timeout(min(route.timeout, _MAX_HANDSHAKE)):
@@ -468,6 +473,8 @@ class SocketPool:
                 try:
                     conn = await self._connect(route)
                 except SocketUnavailable:
+                    if self._closed or self._owners.get(route.source) != route.owner:
+                        raise
                     self._failed(route)
                     if not route.auto:
                         raise

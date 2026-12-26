@@ -138,7 +138,12 @@ class WebSocketTests(RoutingFixture):
                     if case == "wrong"
                     else data.get("previous_response_id"),
                 }
-                await socket.send_json({"type": "response.created", "response": header})
+                created = {"type": "response.created", "response": header}
+                if case == "same_parent":
+                    header["id"] = data["previous_response_id"]
+                if case == "conflicting_id":
+                    created["response_id"] = "unrelated"
+                await socket.send_json(created)
                 if case == "after_created":
                     await socket.close(code=1009)
                     break
@@ -290,7 +295,7 @@ class WebSocketTests(RoutingFixture):
         self.assertNotIn("previous_response_id", self.messages[-1])
 
     async def test_continuation_checks_returned_model_and_terminal_parent(self):
-        for case in ("wrong_model", "changed_parent"):
+        for case in ("wrong_model", "changed_parent", "same_parent"):
             with self.subTest(case=case):
                 self.replies = ["ok", case]
                 await self.ask()
@@ -334,6 +339,79 @@ class WebSocketTests(RoutingFixture):
             self.release.set()
             await task
         self.assertEqual(len(self.pool._idle), 2)
+
+    async def test_group_members_never_share_a_socket_or_parent(self):
+        event = SimpleNamespace(
+            unified_msg_origin="group",
+            get_sender_id=lambda: "member1",
+            get_extra=lambda name: None,
+        )
+        context = provider_module.bot_citations.event_context
+        token = context.set(event)
+        try:
+            await self.ask()
+            event.get_sender_id = lambda: "member2"
+            await self.ask(HISTORY)
+            event.get_sender_id = lambda: "member1"
+            await self.ask(HISTORY)
+        finally:
+            context.reset(token)
+        self.assertEqual(len(self.upgrades), 2)
+        self.assertEqual(self.messages[1]["input"], HISTORY)
+        self.assertNotIn("previous_response_id", self.messages[1])
+        self.assertEqual(self.messages[2]["previous_response_id"], "r1")
+        self.assertEqual(self.messages[2]["input"], [NEXT])
+
+    async def test_rotation_during_handshake_prevents_dispatch(self):
+        connect = self.pool._connect
+
+        async def rotate(route):
+            conn = await connect(route)
+            self.login["access_token"] += "-new"
+            return conn
+
+        with (
+            patch.object(self.pool, "_connect", rotate),
+            self.assertRaises(provider_module.CredentialSourceError),
+        ):
+            await self.ask()
+        self.assertFalse(self.messages or self.requests)
+        self.assertFalse(self.pool._idle or self.pool._active)
+        await self.ask(HISTORY)
+        self.assertEqual(len(self.upgrades), 2)
+        self.assertNotEqual(
+            self.upgrades[0]["authorization"], self.upgrades[1]["authorization"]
+        )
+        self.assertEqual(self.messages[0]["input"], HISTORY)
+
+    async def test_uncertain_write_never_replays_or_switches_accounts(self):
+        await self.registry.edit("local", routing_mode="auto")
+        send = ws.aiohttp.ClientWebSocketResponse.send_str
+
+        async def lose_ack(socket, message):
+            await send(socket, message)
+            await asyncio.wait_for(self.opened.wait(), 3)
+            raise ConnectionResetError("synthetic connection reset")
+
+        self.replies = ["wait"]
+        with patch.object(ws.aiohttp.ClientWebSocketResponse, "send_str", lose_ack):
+            result = await self.public()
+        self.assertEqual([r.role for r in result], ["err"])
+        self.assertEqual(len(self.upgrades), 1)
+        self.assertEqual(len(self.messages), 1)
+        self.assertFalse(self.requests or self.pool._active or self.pool._idle)
+
+    async def test_shutdown_during_upgrade_does_not_start_http(self):
+        async def stop(route):
+            await self.pool.close()
+            raise ws.SocketUnavailable("Upgrade cancelled during shutdown.")
+
+        with (
+            patch.object(self.pool, "_connect", stop),
+            self.assertRaises(ws.SocketUnavailable),
+        ):
+            await self.ask()
+        self.assertFalse(self.messages or self.requests or self.pool._idle)
 
     async def test_midflight_rotation_does_not_restore_old_socket(self):
         self.replies = ["wait"]
@@ -438,6 +516,7 @@ class WebSocketTests(RoutingFixture):
             "malformed",
             "no_created",
             "wrong",
+            "conflicting_id",
             "after_created",
             "stale",
             "partial",
