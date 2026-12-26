@@ -1,0 +1,550 @@
+"""Read-only timing probes installed in an isolated benchmark process."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import itertools
+import json
+import re
+import statistics
+import time
+from collections import Counter, deque
+from contextlib import ExitStack, asynccontextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from functools import wraps
+from unittest.mock import patch
+
+import aiohttp
+import httpx
+import psutil
+from httpcore._async.connection_pool import AsyncPoolRequest
+from httpcore._backends.anyio import AnyIOStream
+from openai import AsyncStream
+
+from src import codex_socket
+
+clock = time.perf_counter
+current = ContextVar("trace", default=None)
+watching = {}
+protocols = {}
+KINDS = {
+    "response.created": "created",
+    "response.in_progress": "progress",
+    "response.reasoning_text.delta": "reasoning",
+    "response.reasoning_summary_text.delta": "reasoning",
+    "response.output_text.delta": "text",
+    "response.refusal.delta": "refusal",
+    "response.function_call_arguments.delta": "args",
+    "response.function_call_arguments.done": "args_done",
+    "response.output_item.done": "item_done",
+    "response.output_item.added": "item",
+    "response.completed": "completed",
+    "response.failed": "failed",
+    "response.incomplete": "incomplete",
+    "response.metadata": "metadata",
+    "codex.response.metadata": "codex_meta",
+    "codex.rate_limits": "quota",
+    "responsesapi.websocket_timing": "server",
+    "error": "error",
+}
+BODIES = {"text", "args"}
+
+
+def get(obj, name, default=None):
+    return (
+        obj.get(name, default) if isinstance(obj, dict) else getattr(obj, name, default)
+    )
+
+
+def fingerprint(body):
+    encoded = json.dumps(
+        body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def quantile(samples, q):
+    if not samples:
+        return None
+    if len(samples) == 1:
+        return samples[0]
+    if q == 50:
+        return statistics.median(samples)
+    return statistics.quantiles(samples, n=100, method="inclusive")[q - 1]
+
+
+class LoopProbe:
+    """Measure local timer lateness independently of network or response events."""
+
+    def __init__(self, zero):
+        self.start = zero
+        self.samples = []
+        self.schedule()
+
+    def schedule(self):
+        loop = asyncio.get_running_loop()
+        self.deadline = loop.time() + 0.1
+        self.handle = loop.call_at(self.deadline, self.tick)
+
+    def tick(self):
+        now = asyncio.get_running_loop().time()
+        self.samples.append((max(0, now - self.deadline), clock() - self.start))
+        self.schedule()
+
+    def finish(self, row):
+        self.handle.cancel()
+        if self.samples:
+            peak, peak_at = max(self.samples)
+            row["loop_lag_peak_ms"] = round(1000 * peak, 3)
+            row["loop_lag_at_ms"] = round(1000 * peak_at, 3)
+            row["loop_lag_p90_ms"] = round(
+                1000 * quantile([n for n, _ in self.samples], 90), 3
+            )
+
+
+class Trace:
+    def __init__(self, part, zero):
+        self.start = clock()
+        self.row = {
+            "part": part,
+            "utc": datetime.now(UTC).isoformat(timespec="milliseconds"),
+            "offset_ms": round((self.start - zero) * 1000, 3),
+            "events": [],
+            "success": False,
+            "sends": 0,
+            "fallbacks": 0,
+        }
+        self.last_read = None
+        self.last_raw = None
+        self.last_decoded = None
+        self.response = None
+        self.sentences = False
+        self.meaningful = []
+        self._started = {}
+        self._raw = 0
+        self.wire_ms = None
+        self.protocol = None
+        self.frames = deque()
+        self.buffer = bytearray()
+        self.row["network_reads"] = []
+
+    def opened(self, headers):
+        proc = psutil.Process()
+        limit = headers.get("x-codex-websocket-max-message-bytes", "")
+        if limit.isascii() and limit.isdecimal() and len(limit) <= 12:
+            self.row["ws_message_limit_bytes"] = int(limit)
+        self.row.update(
+            has_turn_state="x-codex-turn-state" in headers,
+            has_ws_limit="x-codex-websocket-max-message-bytes" in headers,
+            encoded=bool(headers.get("content-encoding")),
+            fds_open=proc.num_fds(),
+            rss_open=proc.memory_info().rss,
+        )
+
+    def now(self):
+        return round((clock() - self.start) * 1000, 3)
+
+    def add(self, name, ms):
+        self.row[name] = round(self.row.get(name, 0) + ms, 3)
+
+    def first(self, name):
+        return self.row.setdefault(name, self.now())
+
+    def request(self, content, protocol, logical=None):
+        row = self.row
+        row["protocol"] = protocol
+        row["sends"] += 1
+        row["body_bytes"] = len(content)
+        sent = json.loads(content)
+        row["incremental"] = bool(sent.get("previous_response_id"))
+        if logical is None:
+            logical = {k: v for k, v in sent.items() if k != "type"}
+        row["request_hash"] = fingerprint(logical)
+        row["full_body_bytes"] = len(
+            json.dumps(logical, ensure_ascii=False, separators=(",", ":")).encode()
+        )
+        row["high"] = get(logical.get("reasoning"), "effort") == "high"
+        row["store_false"] = logical.get("store") is False
+        row["tools"] = len(logical.get("tools", []))
+        row["input_items"] = len(sent.get("input", []))
+        row["input_full_items"] = len(logical.get("input", []))
+
+    def raw(self):
+        self.last_raw = self.now()
+        self.row.setdefault("first_raw_ms", self.last_raw)
+        self._raw += 1
+
+    def network(self, data, *, websocket=False):
+        # Timestamp decrypted user-space reads. For WS we match each completed
+        # message to the read containing its last byte, including continuations.
+        when = self.now()
+        self.row["network_reads"].append([when, len(data)])
+        if not websocket:
+            self.wire_ms = when
+            return
+        self.buffer.extend(data)
+        offset = 0
+        while len(self.buffer) - offset >= 2:
+            first, second = self.buffer[offset], self.buffer[offset + 1]
+            size = second & 127
+            n = 8 if size == 127 else 2 if size == 126 else 0
+            if len(self.buffer) - offset < 2 + n:
+                break
+            if n:
+                size = int.from_bytes(self.buffer[offset + 2 : offset + 2 + n], "big")
+            end = offset + 2 + n + (4 if second & 128 else 0) + size
+            if end > len(self.buffer):
+                break
+            if first & 128 and (first & 15) < 8:
+                self.frames.append((when, len(self.row["network_reads"])))
+            offset = end
+        if offset:
+            del self.buffer[:offset]
+
+    def read(self):
+        self.last_read = self.now()
+        self.row.setdefault("first_read_ms", self.last_read)
+
+    def decoded(self, event):
+        stamp = self.last_decoded = self.now()
+        row = self.row
+        row.setdefault("first_event_ms", stamp)
+        kind = KINDS.get(get(event, "type"), "other")
+        row["events"].append([stamp, kind, self._raw])
+        if kind == "created":
+            row["created_ms"] = stamp
+            response = get(event, "response")
+            model = get(response, "model")
+            row["model_ack"] = (
+                model if model in {"gpt-6.2-sol", "gpt-6.3-astra"} else "other"
+            )
+            row["high_ack"] = get(get(response, "reasoning"), "effort") == "high"
+            row["parent_ack"] = bool(get(response, "previous_response_id"))
+        if kind == "server":
+            values = get(event, "timing_metrics")
+            if isinstance(values, dict):
+                row["server_ms"] = {
+                    k: v
+                    for k, v in values.items()
+                    if re.fullmatch(r"[a-z_]{1,60}", k) and type(v) in (int, float)
+                }
+        if (
+            kind in BODIES | {"reasoning"}
+            and str(get(event, "delta", "") or "").strip()
+        ):
+            row.setdefault("first_" + kind + "_ms", stamp)
+            row["last_" + kind + "_ms"] = stamp
+            if self.wire_ms is not None:
+                row.setdefault("first_" + kind + "_network_ms", self.wire_ms)
+                row.setdefault(
+                    kind + "_network_to_decode_ms", round(stamp - self.wire_ms, 3)
+                )
+                row["last_" + kind + "_network_ms"] = self.wire_ms
+            if kind in BODIES and "useful_ms" not in row:
+                row["useful_ms"] = stamp
+                if self.wire_ms is not None:
+                    row["useful_network_ms"] = self.wire_ms
+                    row["network_to_decode_ms"] = round(stamp - self.wire_ms, 3)
+                if self.last_read is not None:
+                    row["read_to_decode_ms"] = round(stamp - self.last_read, 3)
+                    row["useful_read_ms"] = self.last_read
+                if self.last_raw is not None:
+                    row["raw_to_decode_ms"] = round(stamp - self.last_raw, 3)
+                    row["useful_raw_ms"] = self.last_raw
+            if kind in BODIES:
+                self.meaningful.append(stamp)
+                row["last_useful_ms"] = stamp
+        if kind == "args_done":
+            row["args_done_ms"] = stamp
+            row["args_done_network_ms"] = self.wire_ms
+        if kind in {"completed", "incomplete", "failed", "error"}:
+            row["terminal"] = kind
+            row["terminal_ms"] = stamp
+            self.response = get(event, "response")
+            usage = get(self.response, "usage")
+            if usage is not None:
+                for k, owner, prop in [
+                    ("input", usage, "input_tokens"),
+                    ("output", usage, "output_tokens"),
+                    ("cached", get(usage, "input_tokens_details"), "cached_tokens"),
+                    (
+                        "reasoning",
+                        get(usage, "output_tokens_details"),
+                        "reasoning_tokens",
+                    ),
+                    ("total", usage, "total_tokens"),
+                ]:
+                    value = get(owner, prop)
+                    if type(value) is int:
+                        row[k + "_tokens"] = value
+
+    def callback(self, kind, fragment):
+        if not fragment or not fragment.strip():
+            return
+        row = self.row
+        now = self.now()
+        if "provider_ms" not in row:
+            row["provider_ms"] = now
+            if self.last_decoded is not None:
+                row["decode_to_provider_ms"] = round(now - self.last_decoded, 3)
+        if "provider_" + kind + "_ms" not in row:
+            row["provider_" + kind + "_ms"] = now
+            if self.last_decoded is not None:
+                row[kind + "_decode_to_provider_ms"] = round(now - self.last_decoded, 3)
+        if (
+            kind == "text"
+            and not self.sentences
+            and re.search(r"[。！？!?\n]|\.($|\s)", fragment)
+        ):
+            row["sentence_ready_ms"] = now
+            self.sentences = True
+
+    def finish(self):
+        row = self.row
+        row["elapsed_ms"] = self.now()
+        events = row["events"]
+        row["event_count"] = len(events)
+        row["reads"] = self._raw
+        row["network_read_count"] = len(row["network_reads"])
+        row["network_bytes"] = sum(n for _, n in row["network_reads"])
+        row["counts"] = dict(Counter(v[1] for v in events))
+        stamps = [x[0] for x in events]
+        output = [x[0] for x in events if x[1] in BODIES]
+        for group, times in (("event", stamps), ("output", output)):
+            gaps = [b - a for a, b in itertools.pairwise(times)]
+            if gaps:
+                for q in [50, 90]:
+                    row[f"{group}_gap_p{q}_ms"] = round(quantile(gaps, q), 3)
+                row[group + "_gap_max_ms"] = round(max(gaps), 3)
+        waits = [0, *output, row["elapsed_ms"]]
+        row["max_silence_ms"] = round(
+            max(b - a for a, b in itertools.pairwise(waits)), 3
+        )
+        endpoints = [0, *self.meaningful, row["elapsed_ms"]]
+        row["effective_silence_ms"] = round(
+            max(b - a for a, b in itertools.pairwise(endpoints)), 3
+        )
+        if "useful_ms" in row:
+            row["burst_ms"] = round(row["last_useful_ms"] - row["useful_ms"], 3)
+        row["retries"] = max(0, row["sends"] - 1)
+        row["interrupted"] = bool(
+            row["sends"] and (not row["success"]) and not row.get("terminal")
+        )
+        return row
+
+    async def httpcore(self, name, info):
+        phase, status = name.rsplit(".", 1)
+        now = self.now()
+        if status == "started":
+            self._started[phase] = now
+            if phase.endswith("connect_tcp"):
+                self.row["connect_start_ms"] = now
+            elif phase.endswith("send_request_body"):
+                self.row["send_start_ms"] = now
+            elif phase.endswith("send_request_headers"):
+                self.row["send_headers_ms"] = now
+        if status == "complete" and phase in self._started:
+            if phase.endswith("send_request_body"):
+                self.row["send_ms"] = round(now - self._started[phase], 3)
+                self.row["sent_ms"] = now
+            elif phase.endswith("receive_response_headers"):
+                self.row["headers_ms"] = now
+            elif phase.endswith("connect_tcp"):
+                self.row["connect_ms"] = round(now - self._started[phase], 3)
+            elif phase.endswith("start_tls"):
+                self.row["tls_ms"] = round(now - self._started[phase], 3)
+
+
+def instrument(stack: ExitStack):
+    """Use event-loop and library hooks without changing application payloads."""
+    loop = asyncio.get_running_loop()
+
+    def wrapper(owner, method):
+        def install(fn):
+            original = getattr(owner, method)
+
+            @wraps(original)
+            def wrapped(*args, **kwargs):
+                return fn(original, *args, **kwargs)
+
+            stack.enter_context(patch.object(owner, method, wrapped))
+            return wrapped
+
+        return install
+
+    def timed(owner, method, field):
+        @wrapper(owner, method)
+        async def measure(original, *args, **kwargs):
+            trace = current.get()
+            start = clock()
+            try:
+                return await original(*args, **kwargs)
+            finally:
+                if trace:
+                    trace.add(field, (clock() - start) * 1000)
+
+    timed(loop, "getaddrinfo", "dns_ms")
+    timed(loop, "sock_connect", "tcp_ms")
+    timed(AsyncPoolRequest, "wait_for_connection", "pool_wait_ms")
+
+    @wrapper(asyncio.sslproto.SSLProtocol, "_start_handshake")
+    def tls_start(original, self, *args, **kwargs):
+        self.bench_time = (current.get(), clock())
+        return original(self, *args, **kwargs)
+
+    @wrapper(asyncio.sslproto.SSLProtocol, "_on_handshake_complete")
+    def tls_end(original, self, *args, **kwargs):
+        t0 = getattr(self, "bench_time", None)
+        if t0 and t0[0]:
+            t0[0].row["tls_handshake_ms"] = round((clock() - t0[1]) * 1000, 3)
+            t0[0].row["tls_end_ms"] = t0[0].now()
+            self.bench_time = None
+        return original(self, *args, **kwargs)
+
+    @wrapper(AnyIOStream, "read")
+    async def sse_wire(original, self, *args, **kwargs):
+        data = await original(self, *args, **kwargs)
+        trace = current.get()
+        if trace and data and "sent_ms" in trace.row:
+            trace.network(data)
+        return data
+
+    @wrapper(aiohttp.client_proto.ResponseHandler, "data_received")
+    def ws_wire(original, self, data):
+        trace = protocols.get(id(self))
+        if trace:
+            trace.network(data, websocket=True)
+        return original(self, data)
+
+    @wrapper(httpx.AsyncClient, "send")
+    async def http(original, self, request, *args, **kwargs):
+        trace = current.get()
+        if trace and request.url.path.endswith("/responses"):
+            trace.first("http_dispatch_ms")
+            trace.request(request.content, "HTTP")
+            request.extensions["trace"] = trace.httpcore
+            response = await original(self, request, *args, **kwargs)
+            trace.row.update(
+                protocol=response.http_version,
+                status=response.status_code,
+                reused="connect_ms" not in trace.row,
+            )
+            trace.first("httpx_headers_ms")
+            trace.opened(response.headers)
+            return response
+        return await original(self, request, *args, **kwargs)
+
+    @wrapper(httpx.Response, "aiter_raw")
+    async def raw(original, self, *args, **kwargs):
+        trace = current.get()
+        async for b in original(self, *args, **kwargs):
+            if trace:
+                trace.raw()
+            yield b
+
+    @wrapper(httpx.Response, "aiter_bytes")
+    async def decoded_bytes(original, self, *args, **kwargs):
+        trace = current.get()
+        async for b in original(self, *args, **kwargs):
+            if trace:
+                trace.read()
+            yield b
+
+    @wrapper(AsyncStream, "__aiter__")
+    async def sse(original, self):
+        trace = current.get()
+        async for event in original(self):
+            if trace:
+                trace.decoded(event)
+            yield event
+
+    @wrapper(codex_socket.SocketPool, "_connect")
+    async def connect(original, self, route):
+        trace = current.get()
+        start = clock()
+        conn = await original(self, route)
+        if trace:
+            trace.row["ws_connect_ms"] = round((clock() - start) * 1000, 3)
+            trace.row["ws_ready_ms"] = trace.now()
+            trace.row["reused"] = False
+            trace.row["ws_deflate"] = bool(conn.ws.compress)
+            trace.row["has_turn_state"] = (
+                "x-codex-turn-state" in conn.ws._response.headers
+            )
+            if "tls_end_ms" in trace.row:
+                trace.row["ws_upgrade_ms"] = round(
+                    trace.row["ws_ready_ms"] - trace.row["tls_end_ms"], 3
+                )
+        return conn
+
+    @wrapper(codex_socket.SocketPool, "_take")
+    def take(original, self, route):
+        trace = current.get()
+        start = clock()
+        conn = original(self, route)
+        if trace:
+            trace.add("pool_lookup_ms", (clock() - start) * 1000)
+            trace.row["reused"] = bool(conn)
+        return conn
+
+    @wrapper(codex_socket.SocketPool, "stream")
+    @asynccontextmanager
+    async def ws_stream(original, self, route, body, *args, **kwargs):
+        trace = current.get()
+        if trace:
+            trace.logical = body
+        async with original(self, route, body, *args, **kwargs) as events:
+            if trace and events is None:
+                trace.row["fallbacks"] += 1
+            try:
+                yield events
+            finally:
+                if events is not None:
+                    watching.pop(id(events.conn.ws), None)
+                if trace:
+                    protocols.pop(trace.protocol, None)
+                    trace.logical = None
+
+    @wrapper(aiohttp.ClientWebSocketResponse, "send_str")
+    async def ws_send(original, self, data, *args, **kwargs):
+        trace = current.get()
+        if trace:
+            watching[id(self)] = trace
+            trace.protocol = id(self._response.connection.protocol)
+            protocols[trace.protocol] = trace
+            trace.request(data.encode(), "WS", getattr(trace, "logical", None))
+            trace.row["send_start_ms"] = trace.now()
+        result = await original(self, data, *args, **kwargs)
+        if trace:
+            trace.row["sent_ms"] = trace.now()
+            trace.row["send_ms"] = round(
+                trace.row["sent_ms"] - trace.row["send_start_ms"], 3
+            )
+            trace.opened(self._response.headers)
+        return result
+
+    @wrapper(aiohttp.ClientWebSocketResponse, "receive")
+    async def ws_read(original, self, *args, **kwargs):
+        result = await original(self, *args, **kwargs)
+        trace = watching.get(id(self))
+        if trace:
+            if trace.frames:
+                trace.wire_ms, trace._raw = trace.frames.popleft()
+                trace.last_raw = trace.wire_ms
+                trace.row.setdefault("first_raw_ms", trace.wire_ms)
+            else:
+                trace.wire_ms = None
+                trace.row["unmatched_frames"] = trace.row.get("unmatched_frames", 0) + 1
+            trace.read()
+            trace.first("first_frame_ms")
+        return result
+
+    @wrapper(codex_socket.SocketStream, "__anext__")
+    async def ws_decode(original, self):
+        event = await original(self)
+        trace = current.get()
+        if trace:
+            trace.decoded(event)
+        return event

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>上游传输性能对照 · AstrBot OpenAI OAuth</title>
+<style>/* STYLES */</style>
+</head>
+<body>
+<a class="skip" href="#heading">跳至结果</a>
+<header class="top">
+  <div class="brand">
+    <button type="button" class="icon nav-trigger" id="menu" aria-label="打开场景目录" aria-controls="rail" aria-expanded="false">
+      <svg aria-hidden="true" viewBox="0 0 22 22"><path d="M2 5h18M2 11h18M2 17h18"/></svg>
+    </button>
+    <svg class="logo" aria-hidden="true" viewBox="0 0 32 32"><path d="M5 5v22M12 10v12M19 6v20M26 13v6"/></svg>
+    <span>上游传输实验</span><small>OpenAI OAuth <span>2.12.0</span></small>
+  </div>
+  <div class="actions">
+    <button type="button" id="guide" class="plain">读数说明</button>
+    <button type="button" id="json" class="action">
+      <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 2v11m-4-4 4 4 4-4M3 13v4h14v-4"/></svg>原始 JSON
+    </button>
+  </div>
+</header>
+<div class="layout ts-directory">
+  <aside class="tools" id="rail" aria-label="实验目录">
+    <nav id="directory" aria-label="按场景查看"></nav>
+    <footer id="metadata"></footer>
+  </aside>
+  <main id="content">
+    <section class="intro">
+      <div id="eyebrow" class="eyebrow"></div>
+      <h1 id="heading" class="title" tabindex="-1"></h1>
+      <p id="context"></p>
+    </section>
+    <div id="interactive">
+      <section id="controls" aria-label="数据筛选">
+        <label id="subcase-control" hidden><span>场景</span><select id="subcase"></select></label>
+        <label><span>指标</span><select id="measure"></select></label>
+        <label><span>模型</span><select id="model">
+          <option value="">两个模型</option>
+          <option value="gpt-6.3-astra">6.3 Astra · High</option>
+          <option value="gpt-6.2-sol">6.2 Sol · High</option>
+        </select></label>
+        <label><span>轮次</span><select id="iteration">
+          <option value="all">全部轮次</option><option value="first">每组首轮</option><option value="next">后续轮次</option>
+        </select></label>
+        <label id="segment-control"><span>请求</span><select id="segment"></select></label>
+        <label id="condition-control" hidden><span>状态</span><select id="condition">
+          <option value="">所有请求</option>
+          <option value="new">新建连接</option>
+          <option value="reuse">复用连接</option>
+          <option value="zero">缓存为零</option>
+          <option value="cached">缓存大于零</option>
+          <option value="inc">发送增量</option>
+        </select></label>
+        <button id="reset" type="button" class="plain">重置</button>
+      </section>
+      <section class="plot" aria-label="各组中位数与 P90">
+        <div class="chart-title">
+          <h2 id="chart-name"></h2>
+          <div class="legend"><span>中位数</span><span>P90</span></div>
+        </div>
+        <div id="chart"></div>
+        <p id="caption"></p>
+      </section>
+      <section id="findings" aria-label="配对与复用"></section>
+      <section id="samples">
+        <div class="row-title">
+          <h2>逐轮记录 <span id="number" aria-live="polite"></span></h2>
+          <button id="csv" type="button" class="plain">导出所选 CSV <span aria-hidden="true">↓</span></button>
+        </div>
+        <div class="search">
+          <label><span class="sr">实验组</span><select id="arm"></select></label>
+          <label><span class="sr">结果</span><select id="status">
+            <option value="">所有结果</option>
+            <option value="complete">整卡完成</option>
+            <option value="incomplete">卡片未完成</option>
+            <option value="upstream">上游失败</option>
+            <option value="reuse">使用已有连接</option>
+            <option value="new">新建连接</option>
+            <option value="cached">缓存大于零</option>
+            <option value="zero">缓存为零</option>
+            <option value="inc">发送增量</option>
+          </select></label>
+          <label><span class="sr">排序</span><select id="sort">
+            <option value="time">按开始时间</option>
+            <option value="fast">首个输出从快到慢</option>
+            <option value="slow">首个输出从慢到快</option>
+            <option value="end">整轮从慢到快</option>
+            <option value="tokens">用量从多到少</option>
+          </select></label>
+        </div>
+        <div class="scroll-table">
+          <table>
+            <thead><tr><th>场景与轮次</th><th>组别</th><th>模型</th><th>首个输出</th><th>整轮</th><th>总 token</th><th>状态</th><th><span class="sr">详情</span></th></tr></thead>
+            <tbody id="lines"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="pages"></div>
+      </section>
+    </div>
+    <div id="local" hidden></div>
+    <footer class="end">本地测量 · High · 仅含脱敏事件与计时<span>时间均相对本轮或本请求起点。缺测值显示为 —</span></footer>
+  </main>
+</div>
+<dialog id="sheet" aria-labelledby="sheet-title">
+  <div class="sheet-title">
+    <h2 id="sheet-title"></h2>
+    <button id="close" class="icon" type="button" aria-label="关闭">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 4 12 12M4 16 16 4"/></svg>
+    </button>
+  </div>
+  <div id="detail"></div>
+</dialog>
+<script id="data" type="application/json">__DATA__</script>
+<script>/* SCRIPT */</script>
+</body>
+</html>

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex 传输实验 · Intelligent UI 本地渲染</title>
+<style>
+  body{font:16px/1.5 system-ui,sans-serif;margin:18px auto;max-width:860px;padding:0 24px;color:#213640}
+  header{padding-bottom:10px;border-bottom:1px solid #cedbdf;display:flex;justify-content:space-between;gap:16px}
+  small{font-size:13px;color:#56727d} iframe{border:0;width:100%;height:1150px;display:block}
+  #intro:empty{display:none} #intro{margin:14px 0} code{font-variant-numeric:tabular-nums}
+</style>
+<header><b>Intelligent UI · 本地渲染</b><small id="state">等待测试</small></header>
+<p id="intro"></p><div id="host"></div>
+<script type="module">
+const $ = id => document.getElementById(id);
+const html = await (await fetch("/view",{cache:"no-store"})).text();
+let socket, start, frame, data, view, revision, waiting, marks, result, mode, intro;
+const elapsed = () => Math.round((performance.now()-start)*1000)/1000;
+function sample() {
+  if (!result || !start) return;
+  if (document.hidden) result.hidden = true;
+  const now=elapsed();
+  if ($("intro").textContent.trim()) {
+    result.text_visible_ms ??= now;
+    if (/[。！？!?\n]|\.(?:\s|$)/u.test($("intro").textContent)) result.sentence_visible_ms ??= now;
+  }
+  const doc = frame?.contentDocument;
+  if (!doc) return;
+  const box = frame.getBoundingClientRect();
+  const visible = element => {
+    if (!element || !element.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+    const b=element.getBoundingClientRect();
+    return (b.width>0 || b.height>0) && b.x+box.x < innerWidth && b.y+box.y < innerHeight && b.right+box.x>=0 && b.bottom+box.y>=0;
+  };
+  if (!visible(doc.getElementById("answer"))) return;
+  result.card_visible_ms ??= now;
+  const scene = doc.querySelector("figure.scene svg");
+  const paths = scene
+    ? scene.querySelectorAll(":scope > g:nth-of-type(2) > g > :is(line,circle,ellipse,path,polygon,rect)")
+    : doc.querySelectorAll("#answer .plot svg path.line, #answer svg path.observations");
+  const shapes = Array.from(paths).filter(visible);
+  const n = shapes.length;
+  const signature = shapes.map(p=>p.outerHTML).join("");
+  if (n && signature!==marks) {
+    result.ink_ms ??= now;
+    if (n>=4) result.ink_group_ms ??= now;
+    result.last_mark_ms=now;
+    result.updates=(result.updates || 0)+1;
+    result.max_marks=Math.max(result.max_marks || 0,n);
+    result.scene=!!scene;
+    marks=signature;
+  }
+  if (mode==="complete" || mode==="interrupted") result.settled_ms ??= now;
+}
+function publish(next) {
+  mode=next.progress?.status || "complete";
+  view({data:next,revision:++revision});
+  if (waiting) {waiting();waiting=null;}
+  requestAnimationFrame(sample);
+}
+function mount(next) {
+  data=next;
+  if (view) {publish(next);return;}
+  if (frame) return;
+  frame=document.createElement("iframe");
+  frame.title="本地测试卡片";
+  $("host").append(frame);
+  const doc=frame.contentDocument;
+  doc.open();
+  frame.contentWindow.AstrBotPluginView={
+    ready:async()=>({locale:"zh-CN"}),onContext:()=>{},
+    view:{subscribe:fn=>{view=fn;publish(data);},action:()=>new Promise(r=>{waiting=r;})}
+  };
+  doc.write(html);
+  doc.close();
+}
+function reset(label) {
+  $("state").textContent=label;
+  $("host").replaceChildren();
+  $("intro").textContent="";
+  if (waiting) waiting();
+  waiting=view=frame=data=start=null;
+  mode="idle";revision=0;marks="";intro="";
+  result={hidden:document.hidden};
+}
+function listen() {
+  socket = new WebSocket("ws://"+location.host+"/measure");
+  socket.onopen=()=>{$("state").textContent="已连接 · 等待测试";};
+  socket.onclose=()=>{$("state").textContent="测量结束";};
+  socket.onmessage=e=>{
+    const x=JSON.parse(e.data);
+    if(x.op==="reset"){reset(x.label);socket.send("ready");}
+    if(x.op==="start"){ start=performance.now(); }
+    if(x.op==="text"){ intro+=x.value; $("intro").textContent=intro; requestAnimationFrame(sample); }
+    if(x.op==="view") {
+      try{mount(x.value);}catch{result.render_error=true;}
+    }
+    if(x.op==="finish") {
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        sample();
+        if (data && !view) result.render_error=true;
+        result.end_ms=elapsed();
+        socket.send(JSON.stringify(result));
+        $("state").textContent+=" · 完成";
+        result=null;
+      }));
+    }
+  };
+}
+document.addEventListener("visibilitychange",()=>{if(result && document.hidden) result.hidden=true;});
+listen();
+</script>
+</html>
