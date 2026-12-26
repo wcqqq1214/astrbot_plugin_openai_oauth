@@ -330,6 +330,35 @@ class RoutingFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class RoutingTests(RoutingFixture):
+    async def test_legacy_and_invalid_settings_keep_http_sse_without_opt_in(self):
+        schema = json.loads(
+            (Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(schema["upstream_transport"]["default"], "http_sse")
+        self.assertIs(schema["websocket_incremental"]["default"], False)
+        for settings in (
+            {},
+            {"upstream_transport": "http_sse", "websocket_incremental": True},
+            {"upstream_transport": "unknown", "websocket_incremental": True},
+        ):
+            context = SimpleNamespace(
+                get_registered_star=Mock(return_value=SimpleNamespace(config=settings))
+            )
+            with (
+                self.subTest(settings=settings),
+                patch.object(runtime, "_context", context),
+                patch.object(
+                    self.provider._socket_pool,
+                    "stream",
+                    side_effect=AssertionError("unexpected WebSocket"),
+                ),
+            ):
+                self.assertEqual(runtime.transport_settings(), ("http_sse", False))
+                await self.collect()
+        self.assertEqual(self.requested(), ["local"] * 3)
+
     async def test_instruction_position_follows_the_wire_model(self):
         for model, override, prepend in (
             ("gpt-6.2", None, True),
