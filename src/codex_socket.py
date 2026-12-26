@@ -209,8 +209,13 @@ class SocketStream:
         if self.created and (
             response.get("id", self.response_id) != self.response_id
             or event.get("response_id", self.response_id) != self.response_id
+            or response.get("previous_response_id", self.previous) != self.previous
         ):
             raise StreamInterrupted("Mismatched Codex response.")
+        if self.previous and (
+            response.get("model", self.body.get("model")) != self.body.get("model")
+        ):
+            raise StreamInterrupted("Mismatched Codex continuation model.")
         if kind in ("error", "response.failed"):
             error = event.get("error") or response.get("error") or event
             code = error.get("code") if isinstance(error, dict) else None
@@ -495,7 +500,7 @@ class SocketPool:
                 self._active.discard(conn)
                 self._keep(conn)
                 conn = None
-        except StreamInterrupted:
+        except (StreamInterrupted, UnsupportedSocketRequest):
             self._failed(route)
             raise
         finally:

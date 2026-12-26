@@ -117,12 +117,23 @@ class WebSocketTests(RoutingFixture):
                         }
                     )
                     continue
+                if case == "refused":
+                    await socket.send_json(
+                        {
+                            "type": "error",
+                            "status": 426,
+                            "error": {"code": "upgrade_required"},
+                        }
+                    )
+                    continue
                 if case == "wait":
                     await self.release.wait()
                 rid = f"r{len(self.messages)}"
                 header = {
                     "id": rid,
-                    "model": data["model"],
+                    "model": "another-model"
+                    if case == "wrong_model"
+                    else data["model"],
                     "previous_response_id": "wrong"
                     if case == "wrong"
                     else data.get("previous_response_id"),
@@ -206,6 +217,8 @@ class WebSocketTests(RoutingFixture):
                         "input_tokens_details": {"cached_tokens": 20},
                     },
                 }
+                if case == "changed_parent":
+                    response["previous_response_id"] = "unexpected"
                 await socket.send_json(
                     {"type": "response.completed", "response": response}
                 )
@@ -275,6 +288,17 @@ class WebSocketTests(RoutingFixture):
         self.assertEqual(len(self.upgrades), 2)
         self.assertEqual(self.messages[-1]["input"], HISTORY)
         self.assertNotIn("previous_response_id", self.messages[-1])
+
+    async def test_continuation_checks_returned_model_and_terminal_parent(self):
+        for case in ("wrong_model", "changed_parent"):
+            with self.subTest(case=case):
+                self.replies = ["ok", case]
+                await self.ask()
+                with self.assertRaises(ws.StreamInterrupted):
+                    await self.ask(HISTORY)
+                self.assertIn("previous_response_id", self.messages[-1])
+                self.assertFalse(self.requests)
+                self.assertFalse(self.pool._idle)
 
     async def test_continuation_miss_respects_budget(self):
         self.replies = ["ok", "miss"]
@@ -373,6 +397,17 @@ class WebSocketTests(RoutingFixture):
         self.assertEqual(oauth.classify_codex_error(caught.exception), "rate_limit")
         self.assertEqual(len(self.messages), 2)
         self.assertFalse(self.requests)
+
+    async def test_repeated_protocol_refusal_triggers_scoped_cooldown(self):
+        self.replies = ["refused", "refused"]
+        for _ in range(3):
+            await self.ask()
+        self.assertEqual(self.requested(), ["local"] * 3)
+        self.assertEqual(len(self.upgrades), 2)
+        self.provider._source_id = "other"
+        await self.ask()
+        self.assertEqual(len(self.upgrades), 3)
+        self.assertEqual(self.upgrades[-1]["chatgpt-account-id"], "b")
 
     async def test_oversize_before_send_and_explicit_server_refusal(self):
         with patch.object(ws, "_MAX_MESSAGE", 8):
