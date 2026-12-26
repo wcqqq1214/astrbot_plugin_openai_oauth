@@ -102,6 +102,20 @@ _RETRY_PRIVACY = (
 )
 
 
+class _CodexSSEStream(AsyncStream[object]):
+    """Let HTTPX reach EOF even when a completed response ends in [DONE]."""
+
+    draining = False
+
+    async def _iter_events(self):
+        # The SDK stops at [DONE] and closes a still-chunked HTTP response.
+        # Once the consumer has its terminal event, discard remaining frames
+        # inside the same bounded read instead of decoding them as responses.
+        async for frame in super()._iter_events():
+            if not self.draining:
+                yield frame
+
+
 def _session_scope(session_id: Any, conversation_id: Any) -> bytes | None:
     """A cache key (possibly user configured) is never a session credential."""
     if not isinstance(session_id, str) or not session_id.strip():
@@ -315,7 +329,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             body=body,
             options={"headers": headers},
             stream=True,
-            stream_cls=AsyncStream[object],
+            stream_cls=_CodexSSEStream,
         )
 
     async def terminate(self) -> None:
@@ -672,6 +686,8 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 # HTTP/1.1 is reusable only after the SDK reaches EOF. Bound
                 # this wait after the terminal event, never between deltas.
                 if isinstance(stream, AsyncStream):
+                    if isinstance(stream, _CodexSSEStream):
+                        stream.draining = True
                     with suppress(Exception):
                         async with asyncio.timeout(0.1):
                             async for _ in stream:

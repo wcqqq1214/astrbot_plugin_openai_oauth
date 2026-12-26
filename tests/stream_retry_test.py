@@ -372,7 +372,47 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.body, OVERLOAD["error"])
             self.assertEqual(len(requests), 1)
 
-    async def test_terminal_chunk_is_drained_but_a_stuck_eof_is_bounded(self):
+    async def test_cancel_during_done_drain_closes_the_response(self):
+        draining = asyncio.Event()
+        closed = asyncio.Event()
+
+        class StuckTail(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for event in SUCCESS:
+                    yield f"data: {json.dumps(event)}\n\n".encode()
+                yield b"data: [DONE]\n\n"
+                draining.set()
+                await asyncio.Event().wait()
+
+            async def aclose(self):
+                closed.set()
+
+        def handle(request):
+            return httpx.Response(
+                200, stream=StuckTail(), headers={"content-type": "text/event-stream"}
+            )
+
+        provider = object.__new__(module.ProviderOpenAICodex)
+        provider.provider_config = {}
+        provider.default_params = ["model", "input", "store"]
+        async with AsyncOpenAI(
+            api_key="test",
+            max_retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+        ) as client:
+            stream = provider._query_stream(
+                client, {"model": "test", "input": []}, None
+            )
+            self.assertTrue((await anext(stream)).is_chunk)
+            final = asyncio.create_task(anext(stream))
+            async with asyncio.timeout(2):
+                await draining.wait()
+                final.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await final
+            self.assertTrue(closed.is_set())
+
+    async def test_terminal_tail_and_done_are_drained_but_a_stuck_eof_is_bounded(self):
         sockets = []
         release = asyncio.Event()
 
@@ -382,11 +422,21 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
             stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
             await stream.prepare(request)
             try:
-                for event in SUCCESS:
-                    await stream.write(f"data: {json.dumps(event)}\n\n".encode())
+                payload = "".join(
+                    f"data: {json.dumps(event)}\n\n" for event in SUCCESS
+                ).encode()
+                if len(sockets) == 2:
+                    payload += b"data: [DONE]\n\n"
+                await stream.write(payload)
                 if len(sockets) == 1:
                     await stream.write(b'data: {"type":"response.metadata"}\n\n')
                 if len(sockets) == 3:
+                    await stream.write(b"data: [DO")
+                    await asyncio.sleep(0.005)
+                    await stream.write(b"NE]\n\n")
+                if len(sockets) == 4:
+                    await stream.write(b"data: [DONE]\n\n")
+                if len(sockets) in (4, 5):
                     await release.wait()
                 await stream.write_eof()
             except ConnectionError:
@@ -409,7 +459,7 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
             base_url=f"http://127.0.0.1:{server.addresses[0][1]}",
             http_client=httpx.AsyncClient(trust_env=False),
         ) as client:
-            for count in range(4):
+            for count in range(6):
                 async with asyncio.timeout(3):
                     items = [
                         item
@@ -421,11 +471,13 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                         )
                     ]
                 self.assertEqual(items[-1].completion_text, "ok")
-                if count == 2:
+                if count == 4:
                     release.set()
         self.assertIs(sockets[0], sockets[1])
         self.assertIs(sockets[1], sockets[2])
-        self.assertIsNot(sockets[2], sockets[3])
+        self.assertIs(sockets[2], sockets[3])
+        self.assertIsNot(sockets[3], sockets[4])
+        self.assertIsNot(sockets[4], sockets[5])
 
     async def test_prompt_cache_key_names_the_codex_session(self):
         requests, _, error, _ = await self.run_stream(
