@@ -19,7 +19,7 @@ os.chdir(ASTRBOT_ROOT)
 import httpx
 from aiohttp import web
 from astrbot.core.agent.tool import FunctionTool, ToolSet
-from openai import APIError, AsyncOpenAI
+from openai import APIError, AsyncOpenAI, AsyncStream
 from openai.types.responses import Response
 
 module = importlib.import_module(f"{PLUGIN_ROOT.name}.main")
@@ -260,6 +260,26 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsInstance(error, provider_module.StreamInterrupted)
                 self.assertEqual(len(requests), 1)
                 self.assertEqual(delays, [])
+
+    async def test_close_error_does_not_replace_completion_or_cancellation(self):
+        close = AsyncStream.close
+
+        async def disconnected(stream):
+            await close(stream)
+            raise httpx.CloseError("synthetic disconnect during cleanup")
+
+        with mock.patch.object(AsyncStream, "close", disconnected):
+            requests, output, error, _ = await self.run_stream([SUCCESS])
+            self.assertIsNone(error)
+            self.assertEqual(output[-1].completion_text, "ok")
+            self.assertEqual(len(requests), 1)
+            requests, _, error, _ = await self.run_stream([[asyncio.CancelledError()]])
+            self.assertIsInstance(error, asyncio.CancelledError)
+            self.assertEqual(len(requests), 1)
+            requests, _, error, _ = await self.run_stream([[OVERLOAD]], limit=1)
+            self.assertIsInstance(error, APIError)
+            self.assertEqual(error.body, OVERLOAD["error"])
+            self.assertEqual(len(requests), 1)
 
     async def test_terminal_chunk_is_drained_but_a_stuck_eof_is_bounded(self):
         sockets = []

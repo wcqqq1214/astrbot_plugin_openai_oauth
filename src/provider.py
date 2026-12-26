@@ -677,7 +677,10 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                             async for _ in stream:
                                 pass
             finally:
-                await stream.close()
+                # A transport error on teardown must not replace a completed
+                # answer, cancellation, or the original failure of this attempt.
+                with suppress(httpx.TransportError, OSError):
+                    await stream.close()
 
         async def open_attempt(stack: AsyncExitStack):
             nonlocal attempts
