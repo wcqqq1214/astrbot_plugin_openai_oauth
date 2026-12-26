@@ -152,6 +152,8 @@
 
 已有配置无需迁移。日常使用保留默认值。若代理经常中断长时间的 HTTP 流，可以试用 `auto`。正在生成的请求断线后不会无条件重发。WebSocket 需要代理支持协议升级，SOCKS 代理在自动模式下沿用 HTTP。详见[传输设计](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/upstream-transport.md)和[测试结果](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/transport-results.md)。
 
+长时间推理请留意 Provider 的 `timeout`。HTTP 按读取数据的间隔计时，WebSocket 按应用消息的间隔计时。心跳不会延长后者。实测曾出现超过 150 秒没有应用事件的正常生成。工具执行另有独立时限。
+
 ## 常见问题
 
 ### 没检测到本地 Codex 登录？

@@ -11,7 +11,7 @@
     "default": "http_sse",
     "options": ["http_sse", "auto", "websocket"],
     "labels": ["HTTP SSE", "自动（优先 WebSocket）", "仅 WebSocket"],
-    "hint": "自动模式在握手不可用或发送前发现请求过大时回退 HTTP SSE。仅 WebSocket 模式适合验证网络支持。发送后断线不会盲目重放。"
+    "hint": "自动模式在握手不可用或发送前发现请求过大时回退 HTTP SSE。仅 WebSocket 模式适合验证网络支持。WebSocket 心跳不重置应用消息等待时限。发送后断线不会盲目重放。"
   },
   "websocket_incremental": {
     "description": "WebSocket 增量上下文（实验性）",

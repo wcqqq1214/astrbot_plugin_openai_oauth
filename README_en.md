@@ -152,6 +152,8 @@ Supported levels: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (mo
 
 Existing configurations need no migration. Keep the default for routine use. Try `auto` if a proxy frequently interrupts long HTTP streams. WebSocket needs a working HTTP upgrade. Automatic mode keeps SOCKS traffic on HTTP. The plugin avoids resending an ambiguous or partially delivered generation. See the [transport design](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/upstream-transport.md) and [measurements](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/transport-results.md) in Chinese.
 
+For long generations, check the provider's `timeout`. HTTP measures inactivity between reads. WebSocket measures the time between application messages, and heartbeats do not reset that timer. One successful test had a gap of over 150 seconds between application events. Tool execution has its own timeout.
+
 ## FAQ
 
 ### Local Codex login not detected?

@@ -6,7 +6,8 @@
 
 - `runtime.py`: shared configuration, compatibility validation, and credential coordinator setup.
 - `provider.py`: AstrBot provider adapter, retry handling, account routing, and stream orchestration.
-- `codex_request.py`, `codex_stream.py`, `transport_pool.py`: stateless Responses request shaping, SSE stream parsing, and per-account HTTP transport pooling.
+- `codex_request.py` and `codex_stream.py` shape Responses requests and consume the same events from SSE and WebSocket.
+- `transport_pool.py`, `codex_socket.py` and `continuation.py` manage per-account HTTP clients, exclusive WebSocket leases and exact context matching. See the [transport design](upstream-transport.md) and [benchmark guide](../tests/transport_bench/README.md).
 - `codex_search.py`, `scoped_search.py`, `chatui_citations.py`, `bot_citations.py`: native `web_search` call tracking, image search and per-query search filters, ChatUI inline source cards, image-generation loading indicator, duplicate-link collapsing, and platform-adaptive bot citations (inline links, action-row buttons, or trailing source lists).
 - `oauth.py`, `login.py`: OAuth constants/requests, background npm Codex CLI version discovery, device-login sessions, and task cleanup.
 - `web_api.py`: authenticated WebUI endpoints under `/astrbot_plugin_openai_oauth/`.
@@ -42,7 +43,7 @@ AstrBot owns validation hooks, final permissions and execution.
 
 ## Local checks
 
-The plugin's `uv` environment contains development dependencies only; AstrBot provides runtime libraries (`httpx`, the OpenAI SDK, `cryptography`, and Pillow) at runtime, so `requirements.txt` and `pyproject.toml` keep runtime dependencies empty.
+The plugin's `uv` environment contains development dependencies only. AstrBot supplies `httpx`, `aiohttp`, the OpenAI SDK, `cryptography`, and Pillow at runtime, so `requirements.txt` and `pyproject.toml` keep additional runtime dependencies empty.
 
 ```sh
 uv sync
@@ -54,7 +55,7 @@ node tests/view_test.mjs
 ```
 
 - `tests/run_unit_tests.py` runs without an AstrBot checkout (blocks `astrbot` imports, isolates temporary credential paths) and executes `tests/credential_store_test.py` plus `tests/unit/`.
-- `uv run mypy` checks the five framework-free core modules listed in `pyproject.toml` with `check_untyped_defs = true` and `follow_imports = "skip"`.
+- `uv run mypy` checks the framework-free core modules listed in `pyproject.toml` with `check_untyped_defs = true` and `follow_imports = "skip"`.
 - `node tests/view_test.mjs` runs Plugin View frontend regressions.
 
 Run the full integration suite with a local AstrBot checkout's virtualenv:
