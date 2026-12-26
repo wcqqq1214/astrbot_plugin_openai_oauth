@@ -70,9 +70,9 @@ class StreamEventError(RuntimeError):
 class CodexStreamMixin:
     """Stream parsing for a Responses provider talking to the Codex backend.
 
-    Codex completes with an empty ``output`` list: text and reasoning arrive as
-    deltas and the complete items in ``response.output_item.done`` events. The
-    host class supplies ``_field`` and ``_parse_response``.
+    Codex can complete with an empty ``output`` list. In that case, collect the
+    items from ``response.output_item.done`` events. The host class supplies
+    ``_field`` and ``_parse_response``.
     """
 
     def with_tool_argument_observer(
@@ -106,24 +106,26 @@ class CodexStreamMixin:
     def _response_with_output(
         response: Any, response_id: str | None, items: dict[int, Any]
     ) -> dict[str, Any]:
-        """Give a terminal response the output items its stream delivered.
-
-        Codex completes with an empty ``output`` list; the items arrive in
-        ``response.output_item.done`` events instead.
-        """
+        """Rebuild a terminal response from the items delivered by its stream."""
 
         def field(name: str) -> Any:
             if isinstance(response, dict):
                 return response.get(name)
             return getattr(response, name, None)
 
-        return {
+        assembled = {
             "id": field("id") or response_id,
             "status": field("status"),
             "incomplete_details": field("incomplete_details"),
             "usage": field("usage"),
             "output": [items[index] for index in sorted(items)],
         }
+        if isinstance(response, dict):
+            # Preserve the historical raw_completion mapping and its nested
+            # SDK models even when the stream yielded plain JSON events.
+            parsed = Response.model_construct(**assembled)
+            return {key: getattr(parsed, key) for key in assembled}
+        return assembled
 
     async def _consume_stream(
         self,

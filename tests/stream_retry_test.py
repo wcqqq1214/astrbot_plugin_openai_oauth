@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import json
 import os
 import sys
@@ -103,8 +104,15 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
             default_headers={"OpenAI-Beta": "responses=experimental"},
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
         ) as client:
+            # Match AstrBot's SDK parameter discovery. Older versions accept
+            # prompt_cache_key only through the extra request body.
+            supported = inspect.signature(client.responses.create).parameters
+            standard = {k: v for k, v in body.items() if k in supported}
+            extra = {k: v for k, v in body.items() if k not in supported}
             async with await client.responses.create(
-                **body, extra_body={"backend_option": True}, extra_headers=headers
+                **standard,
+                extra_body={**extra, "backend_option": True},
+                extra_headers=headers,
             ) as typed:
                 typed_events = [e async for e in typed]
             async with await module.ProviderOpenAICodex._create_sse(
@@ -246,6 +254,56 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raw.output[0].content[0].text, "ok")
         self.assertEqual(raw.usage.input_tokens, 100)
         self.assertEqual(raw.backend_extension, "kept")
+
+    async def test_empty_terminal_keeps_sdk_item_and_usage_types(self):
+        events = [
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": "msg",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [
+                        {"type": "output_text", "text": "ok", "annotations": []}
+                    ],
+                },
+            },
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "reply",
+                    "status": "completed",
+                    "output": [],
+                    "usage": {"input_tokens": 100, "output_tokens": 4},
+                },
+            },
+        ]
+
+        async def typed(client, body, headers):
+            return await client.responses.create(
+                model=body["model"],
+                input=body["input"],
+                stream=True,
+                extra_body=body,
+                extra_headers=headers,
+            )
+
+        with mock.patch.object(
+            module.ProviderOpenAICodex, "_create_sse", staticmethod(typed)
+        ):
+            _, baseline, error, _ = await self.run_stream([events])
+            self.assertIsNone(error)
+        _, actual, error, _ = await self.run_stream([events])
+        self.assertIsNone(error)
+        before, after = baseline[-1].raw_completion, actual[-1].raw_completion
+        self.assertIsInstance(after, dict)
+        self.assertEqual(after.keys(), before.keys())
+        self.assertEqual(type(after["output"][0]), type(before["output"][0]))
+        self.assertEqual(type(after["usage"]), type(before["usage"]))
+        self.assertEqual(after["output"][0].content[0].text, "ok")
+        self.assertEqual(after["usage"].input_tokens, 100)
 
     async def test_partial_tool_arguments_or_hosted_search_prevent_retry(self):
         for exposed in (
