@@ -1,6 +1,6 @@
 # Codex 上游传输设计
 
-本次改动只覆盖聊天的 Responses 请求，包括工具和图文输入。设备码、刷新、模型目录、额度查询、原生图像生成和 WebChat 传输仍走各自原有路径。[实测结果](transport-results.md)给出默认设置的依据。
+本次改动只覆盖聊天的 Responses 请求，包括工具和图文输入。设备码、刷新、模型目录、额度查询、原生图像生成和 WebChat 传输仍走各自原有路径。[实测结果](transport-results.md)给出默认设置的依据。以下发布版与开发分支的核对时间为 2026 年 12 月 26 日 19 时 43 分 UTC。
 
 ## 原版的连接在哪里断开
 
@@ -49,7 +49,7 @@
 
 ## 与 Magpie 对照
 
-下表链接锁定 [v0.1.7772](https://github.com/yetone/magpie/releases/tag/v0.1.7772) 的源码。对比 [v0.1.7756 到该版](https://github.com/yetone/magpie/compare/v0.1.7756...v0.1.7772)，所列文件中只有网关 backend 的候选账号筛选有变动。复核 [v0.1.7779](https://github.com/yetone/magpie/releases/tag/v0.1.7779) 和 [HEAD 快照的变更](https://github.com/yetone/magpie/compare/v0.1.7772...0577570158599fb1402f55de38453328ff528754)，这十个文件均未再修改。
+下表链接锁定 [v0.1.7772](https://github.com/yetone/magpie/releases/tag/v0.1.7772) 的源码。对比 [v0.1.7756 到该版](https://github.com/yetone/magpie/compare/v0.1.7756...v0.1.7772)，所列文件中只有网关 backend 的候选账号筛选有变动。从该版到 [v0.1.7780](https://github.com/yetone/magpie/compare/v0.1.7772...v0.1.7780) 的 13 个提交，以及随后 [HEAD 快照的一个提交](https://github.com/yetone/magpie/compare/v0.1.7780...0577570158599fb1402f55de38453328ff528754) 都没有再修改这十个文件。
 
 | 文件 | 设计与本插件的取舍 |
 | --- | --- |
