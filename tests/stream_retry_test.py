@@ -17,6 +17,7 @@ sys.path[:0] = [str(ASTRBOT_ROOT), str(PLUGIN_ROOT.parent)]
 os.chdir(ASTRBOT_ROOT)
 
 import httpx
+from aiohttp import web
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from openai import APIError, AsyncOpenAI
 
@@ -116,6 +117,7 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                         output.append(item)
                 except (
                     APIError,
+                    provider_module.StreamInterrupted,
                     asyncio.CancelledError,
                     credential_store.CredentialError,
                 ) as exc:
@@ -132,6 +134,73 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(requests[1]["store"])
         self.assertEqual(output[-1].completion_text, "ok")
         self.assertEqual(delays, [1])
+
+    async def test_partial_tool_arguments_or_hosted_search_prevent_retry(self):
+        for exposed in (
+            {"type": "response.function_call_arguments.delta", "delta": '{"x":'},
+            {"type": "response.output_item.done", "item": {"type": "function_call"}},
+            {"type": "response.web_search_call.searching"},
+        ):
+            with self.subTest(event=exposed["type"]):
+                requests, _, error, delays = await self.run_stream(
+                    [[exposed, OVERLOAD], SUCCESS]
+                )
+                self.assertIsInstance(error, provider_module.StreamInterrupted)
+                self.assertEqual(len(requests), 1)
+                self.assertEqual(delays, [])
+
+    async def test_terminal_chunk_is_drained_but_a_stuck_eof_is_bounded(self):
+        sockets = []
+        release = asyncio.Event()
+
+        async def respond(request):
+            await request.read()
+            sockets.append(request.transport)
+            stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await stream.prepare(request)
+            try:
+                for event in SUCCESS:
+                    await stream.write(f"data: {json.dumps(event)}\n\n".encode())
+                if len(sockets) == 3:
+                    await release.wait()
+                await stream.write_eof()
+            except ConnectionError:
+                pass
+            return stream
+
+        app = web.Application()
+        app.router.add_post("/responses", respond)
+        server = web.AppRunner(app, access_log=None, shutdown_timeout=0.5)
+        await server.setup()
+        self.addAsyncCleanup(server.cleanup)
+        self.addCleanup(release.set)
+        await web.TCPSite(server, "127.0.0.1", 0).start()
+        provider = object.__new__(module.ProviderOpenAICodex)
+        provider.provider_config = {}
+        provider.default_params = ["model", "input", "store"]
+        async with AsyncOpenAI(
+            api_key="test",
+            max_retries=0,
+            base_url=f"http://127.0.0.1:{server.addresses[0][1]}",
+            http_client=httpx.AsyncClient(trust_env=False),
+        ) as client:
+            for count in range(4):
+                async with asyncio.timeout(3):
+                    items = [
+                        item
+                        async for item in provider._query_stream(
+                            client,
+                            {"model": "test", "input": []},
+                            None,
+                            request_max_retries=1,
+                        )
+                    ]
+                self.assertEqual(items[-1].completion_text, "ok")
+                if count == 2:
+                    release.set()
+        self.assertIs(sockets[0], sockets[1])
+        self.assertIs(sockets[1], sockets[2])
+        self.assertIsNot(sockets[2], sockets[3])
 
     async def test_prompt_cache_key_names_the_codex_session(self):
         requests, _, error, _ = await self.run_stream(

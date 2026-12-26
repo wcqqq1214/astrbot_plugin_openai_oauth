@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.11.0"><img src="https://img.shields.io/badge/version-2.11.0-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.11.0"></a>
+  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.0"><img src="https://img.shields.io/badge/version-2.12.0-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.0"></a>
   <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/wcqqq1214/astrbot_plugin_openai_oauth/test.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests" alt="Tests"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-%E2%89%A54.27.1-0EA5E9?style=flat-square" alt="AstrBot ≥ 4.27.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-%E2%89%A53.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python ≥ 3.12"></a>
@@ -144,9 +144,13 @@
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `codex_auth_path` | 留空 | 本地 Codex `auth.json` 路径；留空时读取 `$CODEX_HOME/auth.json` 或 `~/.codex/auth.json`。 |
+| `upstream_transport` | `http_sse` | 聊天上游使用 HTTP/1.1 SSE。`auto` 优先尝试 WebSocket，可在握手失败或发送前发现消息超限时回退。`websocket` 只用 WebSocket。 |
+| `websocket_incremental` | `false` | 实验性选项。仅在同一连接上确认完整历史匹配后，才用 `previous_response_id` 发送新增内容。能减少上传量，输入 token 仍由后端按上下文统计。 |
 | `chat_language` | `auto` | 命令回复与错误提示语言（`auto`、`zh-CN`、`en-US`、`ru-RU`、`ja-JP`）。 |
 | `image_enabled` | `false` | 开启 GPT Image 对话生图、改图与 `/draw` 命令。 |
 | `image_account` | 留空 | 指定允许生图的账号 ID；留空时跟随当前对话账号。 |
+
+已有配置无需迁移。日常使用保留默认值。若代理经常中断长时间的 HTTP 流，可以试用 `auto`。正在生成的请求断线后不会无条件重发。WebSocket 需要代理支持协议升级，SOCKS 代理在自动模式下沿用 HTTP。详见[传输设计](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/upstream-transport.md)和[测试结果](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/transport-results.md)。
 
 ## 常见问题
 

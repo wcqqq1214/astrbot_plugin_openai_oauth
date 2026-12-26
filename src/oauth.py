@@ -78,7 +78,7 @@ DEFAULT_ORIGINATOR = "codex_cli_rs"
 # The backend gates its newest models on the Codex version a client names, in
 # both its User-Agent and the model catalog query: an older or placeholder
 # version can get 404 "Model not found" for a model the catalog lists.
-CODEX_CLIENT_VERSION = "0.177.1"
+CODEX_CLIENT_VERSION = "0.180.0"
 _CODEX_NPM_LATEST = "https://registry.npmjs.org/@openai/codex/latest"
 _USER_AGENT_MARKER = "astrbot-plugin-openai-oauth"
 _VERSION_PATTERN = re.compile(r"\d+(?:\.\d+)+")

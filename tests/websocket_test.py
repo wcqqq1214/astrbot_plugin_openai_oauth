@@ -1,0 +1,498 @@
+"""Provider integration with a loopback-only Codex socket and fake OAuth accounts."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+import sys
+import unittest
+from contextlib import aclosing
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+from aiohttp import web
+from astrbot.core.agent.tool import FunctionTool, ToolSet
+from provider_routing_test import (
+    RoutingFixture,
+    oauth,
+    plugin,
+    provider_module,
+    runtime,
+)
+
+ws = importlib.import_module(f"{plugin.__package__}.src.codex_socket")
+USER = {"role": "user", "content": "first"}
+ASSISTANT = {"type": "message", "role": "assistant", "content": "ok"}
+NEXT = {"role": "user", "content": "second"}
+HISTORY = [USER, ASSISTANT, NEXT]
+
+
+class WebSocketTests(RoutingFixture):
+    async def asyncSetUp(self):
+        sleep = asyncio.sleep
+        await super().asyncSetUp()
+        self.enterContext(patch.object(asyncio, "sleep", sleep))
+        self.mode = "auto"
+        self.incremental = True
+        self.enterContext(
+            patch.object(
+                runtime, "transport_settings", lambda: (self.mode, self.incremental)
+            )
+        )
+        self.enterContext(patch.object(ws, "proxy_bypass", return_value=True))
+        for source in self.conf["provider_sources"]:
+            source["proxy"] = ""
+        await self.registry.edit("local", routing_mode="fixed")
+        self.pool = self.provider._socket_pool
+        self.upgrades = []
+        self.handshakes = []
+        self.replies = []
+        self.messages = []
+        self.opened = asyncio.Event()
+        self.release = asyncio.Event()
+        self.sockets = []
+        self.handshake_headers = {}
+        app = web.Application()
+        app.router.add_get("/responses", self.serve)
+        server = web.AppRunner(app, access_log=None, shutdown_timeout=0.5)
+        await server.setup()
+        self.addAsyncCleanup(server.cleanup)
+        self.addAsyncCleanup(self.pool.close)
+        self.addCleanup(self.release.set)
+        await web.TCPSite(server, "127.0.0.1", 0).start()
+        url = f"ws://127.0.0.1:{server.addresses[0][1]}/responses"
+        self.enterContext(patch.object(ws, "_URL", url))
+
+    async def serve(self, request):
+        self.upgrades.append(request.headers)
+        if self.handshakes:
+            status = self.handshakes.pop(0)
+            if status == 302:
+                raise web.HTTPFound("/responses")
+            if status != 101:
+                return web.Response(status=status)
+        socket = web.WebSocketResponse()
+        socket.headers.update(self.handshake_headers)
+        self.sockets.append(socket)
+        await socket.prepare(request)
+        try:
+            async for msg in socket:
+                if msg.type != web.WSMsgType.TEXT:
+                    break
+                data = json.loads(msg.data)
+                self.messages.append(data)
+                self.opened.set()
+                case = self.replies.pop(0) if self.replies else "ok"
+                if case == "closed":
+                    break
+                if case == "large":
+                    await socket.close(code=1009)
+                    break
+                if case == "malformed":
+                    await socket.send_str("not-json")
+                    break
+                if case == "no_created":
+                    await socket.send_json(
+                        {"type": "response.output_text.delta", "delta": "discard"}
+                    )
+                    break
+                if case == "miss":
+                    await socket.send_json(
+                        {
+                            "type": "error",
+                            "error": {"code": "previous_response_not_found"},
+                        }
+                    )
+                    continue
+                if case == "limit":
+                    await socket.send_json(
+                        {
+                            "type": "error",
+                            "status": 429,
+                            "error": {"code": "rate_limit_exceeded"},
+                        }
+                    )
+                    continue
+                if case == "wait":
+                    await self.release.wait()
+                rid = f"r{len(self.messages)}"
+                header = {
+                    "id": rid,
+                    "model": data["model"],
+                    "previous_response_id": "wrong"
+                    if case == "wrong"
+                    else data.get("previous_response_id"),
+                }
+                await socket.send_json({"type": "response.created", "response": header})
+                if case == "after_created":
+                    await socket.close(code=1009)
+                    break
+                if case == "stale":
+                    await socket.send_json(
+                        {
+                            "type": "response.output_text.delta",
+                            "response_id": "other",
+                            "delta": "discard",
+                        }
+                    )
+                    break
+                if case in ("tool", "preview_cut"):
+                    item = {
+                        "type": "function_call",
+                        "name": "card",
+                        "id": "item",
+                        "call_id": "call",
+                        "arguments": "",
+                    }
+                    await socket.send_json(
+                        {
+                            "type": "response.output_item.added",
+                            "item": item,
+                            "output_index": 0,
+                        }
+                    )
+                    for text in ('{"n":', "1}"):
+                        await socket.send_json(
+                            {
+                                "type": "response.function_call_arguments.delta",
+                                "item_id": "item",
+                                "delta": text,
+                            }
+                        )
+                    if case == "preview_cut":
+                        await socket.send_json({"type": "error", "status": 503})
+                        break
+                    await socket.send_json(
+                        {
+                            "type": "response.function_call_arguments.done",
+                            "item_id": "item",
+                            "arguments": '{"n":1}',
+                        }
+                    )
+                    output = []
+                else:
+                    if case == "reasoning":
+                        await socket.send_json(
+                            {
+                                "type": "response.reasoning_summary_text.delta",
+                                "delta": "thought",
+                            }
+                        )
+                    await socket.send_json(
+                        {"type": "response.output_text.delta", "delta": "ok"}
+                    )
+                    if case == "partial":
+                        break
+                    if case == "hold_chunk":
+                        await self.release.wait()
+                    output = [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "ok"}],
+                        }
+                    ]
+                response = {
+                    **header,
+                    "status": "completed",
+                    "output": output,
+                    "usage": {
+                        "input_tokens": 42,
+                        "output_tokens": 8,
+                        "input_tokens_details": {"cached_tokens": 20},
+                    },
+                }
+                await socket.send_json(
+                    {"type": "response.completed", "response": response}
+                )
+        except ConnectionError:
+            pass
+        finally:
+            await socket.close()
+        return socket
+
+    async def ask(
+        self,
+        items=None,
+        *,
+        session="room",
+        conversation="turns",
+        model="test-model",
+        tools=None,
+        attempts=3,
+    ):
+        async with aclosing(
+            self.provider._stream_with_current_credentials(
+                {
+                    "model": model,
+                    "input": items or [USER],
+                    "prompt_cache_key": "same-cache-key",
+                },
+                tools,
+                conversation_id=conversation,
+                session_scope=provider_module._session_scope(session, conversation),
+                request_max_retries=attempts,
+            )
+        ) as responses:
+            return [r async for r in responses]
+
+    async def public(self, **kwargs):
+        async with aclosing(
+            self.provider.text_chat_stream(prompt="first", session_id="s", **kwargs)
+        ) as stream:
+            return [r async for r in stream]
+
+    async def test_reuse_incremental_then_modified_history(self):
+        await self.ask()
+        await self.ask(HISTORY)
+        await self.ask([{**USER, "content": "edit"}, ASSISTANT, NEXT])
+        self.assertEqual(len(self.upgrades), 1)
+        headers = self.upgrades[0]
+        self.assertEqual(headers["openai-beta"], "responses_websockets=2026-02-06")
+        self.assertEqual(headers["session-id"], "same-cache-key")
+        self.assertEqual(headers["thread-id"], "same-cache-key")
+        self.assertEqual(headers["chatgpt-account-id"], "a")
+        self.assertTrue(headers["authorization"].startswith("Bearer "))
+        self.assertEqual(self.messages[1]["input"], [NEXT])
+        self.assertEqual(self.messages[1]["previous_response_id"], "r1")
+        self.assertNotIn("previous_response_id", self.messages[2])
+        self.assertEqual(len(self.messages[2]["input"]), 3)
+        for data in self.messages:
+            self.assertEqual(data["type"], "response.create")
+            self.assertFalse(data["store"])
+            self.assertTrue(data["stream"])
+
+    async def test_miss_resends_full_once_on_another_socket(self):
+        self.replies = ["ok", "miss", "ok"]
+        await self.ask()
+        self.assertEqual((await self.ask(HISTORY))[-1].completion_text, "ok")
+        self.assertEqual(len(self.upgrades), 2)
+        self.assertEqual(self.messages[-1]["input"], HISTORY)
+        self.assertNotIn("previous_response_id", self.messages[-1])
+
+    async def test_continuation_miss_respects_budget(self):
+        self.replies = ["ok", "miss"]
+        await self.ask()
+        with self.assertRaises(ws.ContinuationMiss):
+            await self.ask(HISTORY, attempts=1)
+        self.assertEqual(len(self.messages), 2)
+        self.assertFalse(self.pool._idle)
+
+    async def test_isolation_even_with_identical_cache_key(self):
+        await self.ask()
+        await self.ask(HISTORY, session="other")
+        await self.ask(HISTORY, conversation="edited")
+        await self.ask(HISTORY, model="other-model")
+        await self.ask(HISTORY, session=None)
+        await self.ask(HISTORY, session=None)
+        self.provider._source_id = "other"
+        await self.ask(HISTORY)
+        self.assertEqual(self.upgrades[-1]["chatgpt-account-id"], "b")
+        self.assertEqual(len(self.upgrades), 7)
+        self.assertTrue(all("previous_response_id" not in msg for msg in self.messages))
+
+    async def test_parallel_generation_does_not_wait_or_share_a_read(self):
+        self.replies = ["wait", "ok"]
+        task = asyncio.create_task(self.ask())
+        try:
+            async with asyncio.timeout(3):
+                await self.opened.wait()
+                self.assertEqual((await self.ask())[-1].completion_text, "ok")
+            self.assertFalse(task.done())
+            self.assertEqual(len(self.sockets), 2)
+        finally:
+            self.release.set()
+            await task
+        self.assertEqual(len(self.pool._idle), 2)
+
+    async def test_midflight_rotation_does_not_restore_old_socket(self):
+        self.replies = ["wait"]
+        task = asyncio.create_task(self.ask())
+        try:
+            async with asyncio.timeout(3):
+                await self.opened.wait()
+                self.login["access_token"] += "-rotated"
+                await self.ask()
+        finally:
+            self.release.set()
+            await task
+        self.assertEqual(len(self.pool._idle), 1)
+        self.assertEqual(next(iter(self.pool._idle)).owner, self.pool._owners["local"])
+        self.assertEqual(len(self.upgrades), 2)
+        self.assertNotEqual(
+            self.upgrades[0]["authorization"], self.upgrades[1]["authorization"]
+        )
+
+    async def test_http_only_and_incremental_opt_out(self):
+        self.mode = "http_sse"
+        await self.ask()
+        self.assertEqual(self.requested(), ["local"])
+        self.assertFalse(self.upgrades)
+        self.mode = "websocket"
+        self.incremental = False
+        await self.ask()
+        await self.ask(HISTORY)
+        self.assertEqual(len(self.upgrades), 1)
+        self.assertNotIn("previous_response_id", self.messages[-1])
+        self.assertIsNone(next(iter(self.pool._idle)).previous)
+
+    async def test_handshake_redirect_cooldown_and_strict_mode(self):
+        self.handshakes = [302, 426, 403]
+        for _ in range(3):
+            await self.ask()
+        self.assertEqual(self.requested(), ["local"] * 3)
+        self.assertEqual(len(self.upgrades), 2)
+        self.mode = "websocket"
+        with self.assertRaises(ws.SocketUnavailable):
+            await self.ask()
+        self.assertEqual(len(self.upgrades), 3)
+        self.assertFalse(self.messages)
+        self.mode = "auto"
+        self.pool._failures["local"] = (2, 0)
+        await self.ask()
+        self.assertNotIn("local", self.pool._failures)
+
+    async def test_401_uses_existing_refresh_and_429_does_not_retry(self):
+        self.provider._source_id = "same"
+        self.handshakes = [401, 101]
+        await self.ask()
+        self.refresh.assert_awaited_once()
+        self.assertEqual(len(self.upgrades), 2)
+        self.assertNotEqual(
+            self.upgrades[0]["authorization"], self.upgrades[1]["authorization"]
+        )
+        self.replies = ["limit"]
+        with self.assertRaises(ws.SocketStatusError) as caught:
+            await self.ask()
+        self.assertEqual(oauth.classify_codex_error(caught.exception), "rate_limit")
+        self.assertEqual(len(self.messages), 2)
+        self.assertFalse(self.requests)
+
+    async def test_oversize_before_send_and_explicit_server_refusal(self):
+        with patch.object(ws, "_MAX_MESSAGE", 8):
+            await self.ask()
+            self.assertFalse(self.upgrades)
+            self.mode = "websocket"
+            with self.assertRaises(ws.SocketUnavailable):
+                await self.ask()
+        self.mode = "auto"
+        self.replies = ["large"]
+        await self.ask()
+        self.assertEqual(self.requested(), ["local"] * 2)
+        self.assertEqual(len(self.messages), 1)
+
+    async def test_advertised_message_limit_and_unsupported_proxy(self):
+        self.handshake_headers[ws._SIZE_HEADER] = "32"
+        await self.ask()
+        self.assertEqual(len(self.upgrades), 1)
+        self.assertFalse(self.messages)
+        self.conf["provider_sources"][0]["proxy"] = "socks5://localhost:1"
+        await self.ask()
+        self.assertEqual(len(self.upgrades), 1)
+        self.assertEqual(self.requested(), ["local", "local"])
+
+    async def test_no_replay_on_ambiguous_delivery_or_invalid_history(self):
+        for case in (
+            "closed",
+            "malformed",
+            "no_created",
+            "wrong",
+            "after_created",
+            "stale",
+            "partial",
+        ):
+            with self.subTest(case=case):
+                self.pool._failures.clear()
+                self.replies = [case]
+                count = len(self.messages)
+                items = await self.public()
+                self.assertEqual(
+                    [r.role for r in items],
+                    ["assistant", "err"] if case == "partial" else ["err"],
+                )
+                self.assertEqual(len(self.messages), count + 1)
+                self.assertFalse(self.pool._idle)
+                self.assertFalse(self.requests)
+
+    async def test_observer_keeps_fragment_identity_and_prevents_replay(self):
+        tool = FunctionTool(name="card", description="card", parameters={})
+        seen = []
+        tools = self.provider.with_tool_argument_observer(
+            ToolSet(tools=[tool]), tool, lambda token, part: seen.append((token, part))
+        )
+        self.replies = ["tool", "preview_cut"]
+        result = await self.public(func_tool=tools)
+        self.assertEqual(result[-1].tools_call_args, [{"n": 1}])
+        self.assertEqual(result[-1].tools_call_ids, ["call"])
+        self.assertEqual(result[-1].usage.input_cached, 20)
+        items = await self.public(func_tool=tools)
+        self.assertEqual(items[-1].role, "err")
+        self.assertEqual([s for _, s in seen], ['{"n":', "1}"] * 2)
+        self.assertIs(seen[0][0], seen[1][0])
+        self.assertIsNot(seen[0][0], seen[2][0])
+        self.assertEqual(len(self.messages), 2)
+        self.assertFalse(self.requests)
+
+    async def test_cancel_and_early_consumer_close_discard_socket(self):
+        self.replies = ["wait", "hold_chunk"]
+        task = asyncio.create_task(self.ask())
+        async with asyncio.timeout(3):
+            await self.opened.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertFalse(self.pool._active or self.pool._idle)
+        async with aclosing(
+            self.provider.text_chat_stream(prompt="test", session_id="s")
+        ) as stream:
+            self.assertEqual((await anext(stream)).completion_text, "ok")
+        self.assertFalse(self.pool._active or self.pool._idle)
+        self.assertEqual(len(self.messages), 2)
+
+    async def test_peer_close_aging_idle_cap_and_termination(self):
+        await self.ask()
+        await self.sockets[-1].close()
+        async with asyncio.timeout(3):
+            while self.pool._idle:
+                await asyncio.sleep(0.01)
+        with patch.object(ws, "_MAX_IDLE", 2):
+            for i in range(3):
+                await self.ask(session=str(i))
+            self.assertEqual(len(self.pool._idle), 2)
+            with patch.object(ws, "_IDLE_SECONDS", 0.03):
+                await self.ask()
+                await asyncio.sleep(0.1)
+        self.assertEqual(len(self.pool._idle), 1)
+        await self.pool.close()
+        self.assertFalse(self.pool._idle or self.pool._active or self.pool._closing)
+        self.assertTrue(self.pool._client.closed)
+
+    async def test_idle_timeout_and_reasoning_event(self):
+        self.replies = ["reasoning", "wait"]
+        result = await self.public()
+        self.assertTrue(any(r.reasoning_content == "thought" for r in result))
+        self.provider.timeout = 0.1
+        self.assertEqual((await self.public())[-1].role, "err")
+        self.assertFalse(self.pool._active or self.pool._idle)
+        self.assertEqual(len(self.messages), 2)
+        self.assertEqual(len(self.upgrades), 1)
+
+    def test_identity_requires_known_sender_when_an_event_exists(self):
+        event = SimpleNamespace(unified_msg_origin="room", get_sender_id=lambda: "one")
+        context = provider_module.bot_citations.event_context
+        token = context.set(event)
+        try:
+            first = provider_module._session_scope("room", None)
+            event.get_sender_id = lambda: "two"
+            self.assertNotEqual(first, provider_module._session_scope("room", None))
+            event.get_sender_id = lambda: ""
+            self.assertIsNone(provider_module._session_scope("room", None))
+        finally:
+            context.reset(token)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -379,6 +379,38 @@ class RoutingTests(unittest.TestCase):
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_competing_refreshes_share_the_new_client_during_slow_close(self):
+        pool = TransportPool()
+        closing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_close():
+            closing.set()
+            await release.wait()
+
+        old = SimpleNamespace(is_closed=False, aclose=slow_close)
+        new = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        async with pool.lease("s", ("old", ""), lambda: old):
+            pass
+
+        async def refresh():
+            async with pool.lease("s", ("new", ""), lambda: new) as client:
+                self.assertIs(client, new)
+
+        task = asyncio.create_task(refresh())
+        try:
+            async with asyncio.timeout(2):
+                await closing.wait()
+                async with pool.lease(
+                    "s", ("new", ""), lambda: self.fail("orphaned client")
+                ) as client:
+                    self.assertIs(client, new)
+        finally:
+            release.set()
+            await task
+        await pool.close()
+        new.aclose.assert_awaited_once()
+
     async def test_rotated_transport_closes_only_after_old_lease_finishes(self):
         pool = TransportPool()
         first = SimpleNamespace(is_closed=False, aclose=AsyncMock())

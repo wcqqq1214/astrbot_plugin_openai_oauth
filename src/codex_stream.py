@@ -34,8 +34,23 @@ class EmptyImageFollowupError(EmptyModelOutputError):
     """An image was delivered, but its requested text is still missing."""
 
 
+def _may_have_side_effects(kind: str, event: Any, field: Callable) -> bool:
+    if kind in (
+        "response.output_text.delta",
+        "response.refusal.delta",
+        "response.function_call_arguments.delta",
+    ):
+        return bool(field(event, "delta"))
+    if kind in ("response.output_item.added", "response.output_item.done"):
+        item = field(field(event, "item"), "type")
+        if item == "function_call":
+            return kind == "response.output_item.done"
+        return isinstance(item, str) and item.endswith("_call")
+    return isinstance(kind, str) and "_call." in kind
+
+
 class StreamEventError(RuntimeError):
-    """An upstream Responses SSE stream reported a failure event."""
+    """An upstream Responses stream reported a failure event."""
 
     def __init__(
         self,
@@ -119,6 +134,7 @@ class CodexStreamMixin:
         image_only_completion: bool | None = None,
         reply_language: str | None = None,
         attempt: ChatAttempt | None = None,
+        on_exposed: Callable[[], None] | None = None,
         on_rate_limits: Callable[[list[dict[str, Any]]], None] | None = None,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Keep partial response state scoped to a single stream attempt."""
@@ -163,6 +179,12 @@ class CodexStreamMixin:
 
         async for event in stream:
             event_type = self._field(event, "type", "")
+            # Hosted tools can run without emitting a text chunk. A preview
+            # observer can also publish a card before the final tool call.
+            if on_exposed is not None and _may_have_side_effects(
+                event_type, event, self._field
+            ):
+                on_exposed()
             event_response = self._field(event, "response")
             if event_response is not None:
                 response_id = self._field(event_response, "id", response_id)
@@ -183,7 +205,7 @@ class CodexStreamMixin:
                 code = self._field(event, "code", "stream_error")
                 error_obj = self._field(event, "error")
                 raise StreamEventError(
-                    f"Responses API stream failed: {code}. response_id={response_id}",
+                    "Responses API stream failed.",
                     code=code,
                     param=self._field(event, "param")
                     or self._field(error_obj, "param"),
@@ -368,8 +390,7 @@ class CodexStreamMixin:
                     error = self._field(event_response, "error")
                     code = self._field(error, "code", "unknown_error")
                     raise StreamEventError(
-                        f"Responses API request failed: {code}. "
-                        f"response_id={response_id}",
+                        "Responses API request failed.",
                         code=code,
                         param=self._field(error, "param"),
                         body=(

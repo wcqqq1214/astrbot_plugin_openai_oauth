@@ -49,9 +49,10 @@ class SourceLifecycleTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(astrbot_config=self.conf, provider_manager=self.manager)
         )
         self.coordinator.providers.on_change = self.sync
-        manager_conf = patch("astrbot.core.provider.manager.astrbot_config", self.conf)
-        manager_conf.start()
-        self.addCleanup(manager_conf.stop)
+        # Newer managers use the injected config manager, older ones a module global.
+        manager_module = importlib.import_module(ProviderManager.__module__)
+        if hasattr(manager_module, "astrbot_config"):
+            self.enterContext(patch.object(manager_module, "astrbot_config", self.conf))
         save = patch("astrbot.dashboard.services.config_service.save_config")
         save.start()
         self.addCleanup(save.stop)

@@ -1,1 +1,1 @@
-# No runtime dependencies. httpx, the openai SDK, cryptography and Pillow are provided by AstrBot.
+# No additional runtime dependencies. AstrBot provides httpx, aiohttp, the OpenAI SDK, cryptography and Pillow.

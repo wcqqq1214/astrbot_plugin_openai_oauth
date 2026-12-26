@@ -40,14 +40,18 @@ class TransportPool:
         fingerprint: tuple[str, str],
         create: Callable[[], Any],
     ):
+        retiring = None
         entry = self._entries.get(source_id)
         if entry is None or entry.fingerprint != fingerprint or entry.client.is_closed:
-            if entry is not None:
-                await self._retire(entry)
+            retiring = entry
             entry = _PooledTransport(fingerprint, create())
             self._entries[source_id] = entry
         entry.users += 1
         try:
+            # Publish and reserve the replacement before yielding to a slow
+            # close. Concurrent requests must never orphan another replacement.
+            if retiring is not None:
+                await self._retire(retiring)
             yield entry.client
         finally:
             entry.users -= 1

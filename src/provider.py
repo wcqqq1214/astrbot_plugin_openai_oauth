@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import inspect
 import time
 from collections.abc import AsyncGenerator, Callable
-from contextlib import AsyncExitStack, aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
 from copy import deepcopy
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -28,6 +29,7 @@ from astrbot.core.provider.sources.request_retry import (
     retry_provider_request,
 )
 from astrbot.core.utils.config_number import coerce_int_config
+from openai import AsyncStream
 
 from . import (
     astrbot_image_bridge,
@@ -45,7 +47,16 @@ from . import (
 )
 from . import usage as usage_service
 from .codex_search import track_web_search
+from .codex_socket import (
+    ContinuationMiss,
+    SocketPool,
+    SocketRoute,
+    StreamInterrupted,
+    UnsupportedSocketRequest,
+    tls_context,
+)
 from .codex_stream import CodexStreamMixin, EmptyImageFollowupError
+from .continuation import digest
 from .credential_store import (
     CredentialCooldownError,
     CredentialError,
@@ -83,6 +94,46 @@ except ModuleNotFoundError as exc:
     if exc.name != "astrbot.core.provider.sources.chat_request":
         raise
     chat_request = None
+
+_RETRY_PRIVACY = (
+    {"log_error_details": False}
+    if "log_error_details" in inspect.signature(retry_provider_request).parameters
+    else {}
+)
+
+
+def _session_scope(session_id: Any, conversation_id: Any) -> bytes | None:
+    """A cache key (possibly user configured) is never a session credential."""
+    if not isinstance(session_id, str) or not session_id.strip():
+        return None
+    if conversation_id is not None and not isinstance(conversation_id, str):
+        return None
+    event = bot_citations.event_context.get()
+    if event is None:
+        try:
+            from astrbot.core.platform.astr_message_event import current_message_event
+        except ImportError:
+            pass
+        else:
+            event = current_message_event.get()
+    sender = origin = None
+    if event is not None:
+        try:
+            sender = event.get_sender_id()
+            origin = event.unified_msg_origin
+        except (AttributeError, TypeError):
+            return None
+        if not all(
+            isinstance(value, str) and value.strip() for value in (origin, sender)
+        ):
+            return None
+    return digest([session_id, conversation_id, origin, sender])
+
+
+def _owner(snapshot: CredentialSnapshot, proxy: str) -> bytes:
+    return digest(
+        [snapshot.account_id, snapshot.access_token, snapshot.credential_origin, proxy]
+    )
 
 
 def _attempt_limit(request_max_retries: int | None) -> int:
@@ -229,7 +280,32 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             pool = self.__dict__["_transports"] = TransportPool()
         return pool
 
+    @property
+    def _socket_pool(self) -> SocketPool:
+        pool = self.__dict__.get("_sockets")
+        if pool is None:
+            pool = self.__dict__["_sockets"] = SocketPool()
+        return pool
+
+    def _create_http_client(self, provider_config: dict) -> httpx.AsyncClient:
+        # Keep the framework's trust roots, SDK module and proxy semantics.
+        try:
+            from openai import _base_client
+        except ImportError:
+            module = httpx
+        else:
+            module = getattr(_base_client, "httpx", httpx)
+        return module.AsyncClient(
+            proxy=provider_config.get("proxy") or None,
+            verify=tls_context(),
+            http2=False,
+            limits=module.Limits(
+                max_connections=100, max_keepalive_connections=20, keepalive_expiry=60
+            ),
+        )
+
     async def terminate(self) -> None:
+        await self._socket_pool.close()
         await self._transport_pool.close()
         await super().terminate()
 
@@ -328,12 +404,11 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         if snapshot.account_id:
             headers["chatgpt-account-id"] = snapshot.account_id
         proxy = settings["proxy"]
-        identity = hashlib.sha256(
-            (snapshot.account_id or snapshot.access_token).encode()
-        ).hexdigest()
+        owner = _owner(snapshot, proxy)
+        self._socket_pool.bind(snapshot.source_id, owner)
         async with self._transport_pool.lease(
             snapshot.source_id,
-            (identity, proxy),
+            (owner.hex(), proxy),
             lambda: self._create_http_client({**self.provider_config, "proxy": proxy}),
         ) as transport:
             yield transport, headers
@@ -429,6 +504,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         service_tier: str | None = None,
         reply_language: str | None = None,
         before_attempt: Callable[[], None] | None = None,
+        validate: Callable[[], None] | None = None,
+        snapshot: CredentialSnapshot | None = None,
+        session_scope: bytes | None = None,
         on_stream_open: Callable[[], None] | None = None,
         on_rate_limits: Callable[[list[dict[str, Any]]], None] | None = None,
     ) -> AsyncGenerator[LLMResponse, None]:
@@ -543,8 +621,35 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         attempts = 0
         emitted_response = False
 
+        route = None
+        mode, incremental = runtime.transport_settings()
+        if snapshot is not None and mode != "http_sse":
+            proxy = runtime.get_coordinator().source_settings(snapshot.source_id)[
+                "proxy"
+            ]
+            route = SocketRoute.create(
+                source=snapshot.source_id,
+                owner=_owner(snapshot, proxy),
+                session=session_scope,
+                model=self._effective_model(payloads),
+                token=snapshot.access_token,
+                headers={**request_client.default_headers, **session_headers},
+                proxy=proxy,
+                timeout=self.timeout,
+                auto=mode == "auto",
+                incremental=incremental,
+            )
+
         @asynccontextmanager
         async def open_stream():
+            if route is not None:
+                body = {**payloads, **extra_body, "stream": True, "store": False}
+                async with self._socket_pool.stream(route, body, validate) as events:
+                    if events is not None:
+                        yield events
+                        return
+                if validate:
+                    validate()
             stream = await request_client.responses.create(
                 **deepcopy(payloads),
                 stream=True,
@@ -579,6 +684,12 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
 
         while attempts < max_attempts:
             consuming = False
+            exposed = False
+
+            def mark_exposed() -> None:
+                nonlocal exposed
+                exposed = True
+
             try:
                 async with AsyncExitStack() as stack:
                     stream, attempt = await retry_provider_request(
@@ -586,6 +697,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         lambda: open_attempt(stack),
                         retry_rate_limits=False,
                         max_attempts=max_attempts - attempts,
+                        **_RETRY_PRIVACY,
                     )
                     if on_rate_limits is not None:
                         headers = getattr(
@@ -610,6 +722,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                                 attempt=attempt,
                                 bot=bot,
                                 image_only_completion=image_only_completion,
+                                on_exposed=mark_exposed,
                             )
                         ) as responses,
                     ):
@@ -620,11 +733,32 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                             yield response
                         else:
                             return
+                    # The SDK stops at our terminal event with the HTTP chunk
+                    # terminator still unread. Reach EOF to release an HTTP/1.1
+                    # connection back to httpcore without delaying any delta.
+                    if isinstance(stream, AsyncStream):
+                        # A malformed trailer cannot invalidate a complete answer.
+                        with suppress(Exception):
+                            async with asyncio.timeout(0.1):
+                                await anext(stream, None)
                     consuming = False
                 # The agent closes the iterator as soon as it receives the final response.
                 yield response
                 return
             except Exception as exc:
+                if exposed and not emitted_response:
+                    raise StreamInterrupted(
+                        "Codex stream interrupted after output."
+                    ) from None
+                if not emitted_response and attempts < max_attempts and route:
+                    # Only an explicit pre-generation rejection makes a second
+                    # send safe. The original socket was discarded on error.
+                    if isinstance(exc, ContinuationMiss):
+                        route = replace(route, incremental=False)
+                        continue
+                    if route.auto and isinstance(exc, UnsupportedSocketRequest):
+                        route = None
+                        continue
                 if (
                     not consuming
                     or emitted_response
@@ -726,6 +860,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         *,
         request_max_retries: int | None,
         conversation_id: str | None = None,
+        session_scope: bytes | None = None,
         session_effort: str | None = None,
         reply_language: str | None = None,
     ) -> AsyncGenerator[LLMResponse, None]:
@@ -739,6 +874,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                     payloads,
                     tools,
                     request_max_retries=request_max_retries,
+                    session_scope=session_scope,
                     session_effort=session_effort,
                     conversation_id=conversation_id,
                     reply_language=reply_language,
@@ -788,6 +924,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                                     SOURCE_ATTEMPTS, budget.remaining
                                 ),
                                 session_effort=session_effort,
+                                session_scope=session_scope,
                                 budget=budget,
                                 seen=seen,
                                 on_stream_open=stream_opened,
@@ -878,6 +1015,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         *,
         request_max_retries: int | None,
         conversation_id: str | None = None,
+        session_scope: bytes | None = None,
         session_effort: str | None = None,
         reply_language: str | None = None,
         budget: RequestBudget | None = None,
@@ -890,7 +1028,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         base_payloads = deepcopy(payloads)
         selected_identity: str | None = None
 
-        def guard():
+        def validate():
             current = coordinator.ensure_inference_available(source_id)
             if (
                 current.access_token != snapshot.access_token
@@ -899,6 +1037,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 raise CredentialSourceError(
                     "The Provider login changed before dispatch. Retry the request."
                 )
+
+        def guard():
+            validate()
             if budget is not None:
                 budget.consume()
 
@@ -945,6 +1086,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                             service_tier=service_tier,
                             conversation_id=conversation_id,
                             before_attempt=guard,
+                            validate=validate,
+                            snapshot=snapshot,
+                            session_scope=session_scope,
                             on_stream_open=on_stream_open,
                             reply_language=reply_language,
                             on_rate_limits=record_limits,
@@ -1120,6 +1264,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             else None
         )
         emitted = False
+        session_scope = _session_scope(session_id, conversation_id)
         try:
             async with aclosing(
                 self._stream_with_current_credentials(
@@ -1127,6 +1272,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                     func_tool,
                     conversation_id=conversation_id,
                     request_max_retries=request_max_retries,
+                    session_scope=session_scope,
                     session_effort=session_effort,
                     reply_language=reply_language,
                 )
@@ -1138,7 +1284,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             # AstrBot can retry the text continuation even after reasoning deltas.
             raise
         except Exception as exc:
-            if not emitted:
+            if not emitted and not isinstance(exc, StreamInterrupted):
                 localized = _localize_provider_error(exc, lang=reply_language)
                 if localized is not None:
                     exc.args = (localized,)

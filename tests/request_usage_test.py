@@ -1,5 +1,6 @@
 """Verify Codex request accounting through the Dashboard service and public chat APIs."""
 
+import inspect
 import json
 import sys
 import tempfile
@@ -57,7 +58,12 @@ class RequestUsageTests(RoutingFixture):
         self.addAsyncCleanup(self.db.chat_usage_writer.close)
         await self.db.initialize()
         self.enterContext(patch.object(chat_request, "db_helper", self.db))
-        self.service = StatService(self.db, MagicMock(), {})
+        options = (
+            {"demo_mode": False}
+            if "demo_mode" in inspect.signature(StatService).parameters
+            else {}
+        )
+        self.service = StatService(self.db, MagicMock(), {}, **options)
 
     async def assert_usage(self, expected, total=18):
         await self.db.chat_usage_writer.flush()

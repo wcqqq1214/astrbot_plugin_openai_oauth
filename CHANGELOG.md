@@ -1,5 +1,29 @@
 # Changelog
 
+## [v2.12.0] - 2026-12-27
+
+### 新增
+
+- 增加 `http_sse`、`auto` 和 `websocket` 三种聊天上游传输模式。已有配置继续使用 HTTP/1.1 SSE。自动模式在安全条件下可回退 HTTP。
+- 支持按账号、会话和模型隔离的 WebSocket 连接复用。并发生成各用独立连接。可选的增量上下文仅在完整历史匹配时启用，默认关闭。
+
+### 优化与修复
+
+- 在终态后限时读完 SSE 尾部，让 HTTP 连接可以再次使用。凭证轮换时保留正在使用的旧租约，避免并发替换造成连接泄漏。
+- 两种协议共用原有推理、正文、工具参数预览与用量统计。已推送工具参数或开始原生工具后遇到中断时避免重复生成。
+- 内置 Codex 客户端版本更新至 `0.180.0`。模型与推理强度设置保持不变。
+
+### Added
+
+- Added `http_sse`, `auto` and `websocket` for upstream chat. Existing configurations keep HTTP/1.1 SSE. Automatic mode can fall back to HTTP when safe.
+- Reuse WebSockets within an account, session and model. Concurrent generations use independent sockets. Optional incremental input requires matching history and defaults to off.
+
+### Improved and fixed
+
+- Bound the final SSE drain so the HTTP pool can reuse connections. Keep active leases valid during credential rotation and avoid leaking clients during concurrent replacements.
+- Preserve reasoning, text, argument previews and usage accounting across transports. Avoid replay after tool argument delivery or hosted tool activity.
+- Updated the built-in Codex client version to `0.180.0`. Existing model and reasoning settings are unchanged.
+
 ## [v2.11.0] - 2026-12-22
 
 ### 新增

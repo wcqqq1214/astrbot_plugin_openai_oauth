@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.11.0"><img src="https://img.shields.io/badge/version-2.11.0-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.11.0"></a>
+  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.0"><img src="https://img.shields.io/badge/version-2.12.0-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.0"></a>
   <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/wcqqq1214/astrbot_plugin_openai_oauth/test.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests" alt="Tests"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-%E2%89%A54.27.1-0EA5E9?style=flat-square" alt="AstrBot ≥ 4.27.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-%E2%89%A53.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python ≥ 3.12"></a>
@@ -144,9 +144,13 @@ Supported levels: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (mo
 | Setting | Default | Description |
 | --- | --- | --- |
 | `codex_auth_path` | *(empty)* | Path to local Codex `auth.json`. Defaults to `$CODEX_HOME/auth.json` or `~/.codex/auth.json`. |
+| `upstream_transport` | `http_sse` | Use HTTP/1.1 SSE for chat. `auto` prefers WebSocket with safe HTTP fallback on upgrade failures and unsupported requests. `websocket` requires WebSocket. |
+| `websocket_incremental` | `false` | Experimental. Send only new input using `previous_response_id` after checking the full history on the same connection. This can reduce uploads. The backend still accounts for context tokens. |
 | `chat_language` | `auto` | Language for command replies and chat errors (`auto`, `zh-CN`, `en-US`, `ru-RU`, `ja-JP`). |
 | `image_enabled` | `false` | Enable in-chat GPT Image generation, image editing, and `/draw`. |
 | `image_account` | *(empty)* | Restrict image generation to a specific account ID. Blank follows the active chat account. |
+
+Existing configurations need no migration. Keep the default for routine use. Try `auto` if a proxy frequently interrupts long HTTP streams. WebSocket needs a working HTTP upgrade. Automatic mode keeps SOCKS traffic on HTTP. The plugin avoids resending an ambiguous or partially delivered generation. See the [transport design](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/upstream-transport.md) and [measurements](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/transport-results.md) in Chinese.
 
 ## FAQ
 

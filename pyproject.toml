@@ -1,12 +1,12 @@
 [project]
 name = "astrbot-plugin-openai-oauth"
-version = "2.11.0"
+version = "2.12.0"
 description = "AstrBot provider plugin: log in with your ChatGPT subscription (Codex OAuth) and use its quota instead of an API key"
 readme = "README.md"
 license = { text = "AGPL-3.0" }
 requires-python = ">=3.12"
 # The plugin's own runtime dependencies. AstrBot (and its framework
-# dependencies, including httpx, the openai SDK, cryptography and Pillow) is provided by the
+# dependencies, including httpx, aiohttp, the openai SDK, cryptography and Pillow) is provided by the
 # AstrBot process the plugin runs in.
 dependencies = []
 
@@ -25,6 +25,7 @@ dev = [
 
 [tool.mypy]
 files = [
+    "src/continuation.py",
     "src/credential_store.py",
     "src/local_codex.py",
     "src/provider_registry.py",

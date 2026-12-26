@@ -5,6 +5,20 @@
     "default": "",
     "hint": "留空默认读取 $CODEX_HOME/auth.json 或 ~/.codex/auth.json。Docker 环境需挂载整个目录并赋予写权限。修改后需重载插件。"
   },
+  "upstream_transport": {
+    "description": "Codex 上游传输协议",
+    "type": "string",
+    "default": "http_sse",
+    "options": ["http_sse", "auto", "websocket"],
+    "labels": ["HTTP SSE", "自动（优先 WebSocket）", "仅 WebSocket"],
+    "hint": "自动模式在握手不可用或发送前发现请求过大时回退 HTTP SSE。仅 WebSocket 模式适合验证网络支持。发送后断线不会盲目重放。"
+  },
+  "websocket_incremental": {
+    "description": "WebSocket 增量上下文（实验性）",
+    "type": "bool",
+    "default": false,
+    "hint": "仅同一连接上能逐项核对完整历史时使用 previous_response_id。减少上传量，不保证减少 token。"
+  },
   "chat_language": {
     "description": "聊天回复语言",
     "type": "string",

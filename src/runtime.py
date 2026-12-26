@@ -67,6 +67,20 @@ def ensure_compatible() -> None:
         raise source_editor.HookCompatibilityError(_startup_error)
 
 
+def transport_settings() -> tuple[str, bool]:
+    """Old configurations, invalid values and unloaded plugins stay on SSE."""
+    if _context is None or not hasattr(_context, "get_registered_star"):
+        return "http_sse", False
+    try:
+        config = get_plugin_config()
+    except CredentialError:
+        return "http_sse", False
+    mode = config.get("upstream_transport")
+    if mode not in ("auto", "websocket"):
+        return "http_sse", False
+    return mode, config.get("websocket_incremental") is True
+
+
 def native_web_search_enabled() -> bool:
     try:
         return get_coordinator().providers.native_web_search()
