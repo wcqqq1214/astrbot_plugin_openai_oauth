@@ -26,7 +26,7 @@ async def run():
     from httpcore._backends.anyio import AnyIOStream
     from metrics import Trace, clock, current, instrument
     from openai import AsyncOpenAI
-    from sdk_control import typed_events
+    from sdk_control import SSE_CONTROL_VERSION, typed_events
 
     from src import codex_socket as ws
     from src import provider as adapter
@@ -203,6 +203,7 @@ async def run():
 
         return {
             "transport": mode,
+            "sse_control_version": SSE_CONTROL_VERSION if mode != "websocket" else None,
             "traced": traced,
             "kind": "args" if args else "text",
             "paced": paced,

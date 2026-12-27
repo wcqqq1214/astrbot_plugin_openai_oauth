@@ -320,6 +320,20 @@ class ReportTests(unittest.TestCase):
             [self.row("E", self.request(success=False), ok=False)]
         )
 
+    def test_do_not_pool_typed_controls_across_drain_policies(self):
+        old = self.request(success=False)
+        new = self.request(success=False, sse_control_version=2)
+        for arm in ("B", "C", "L"):
+            before = self.row(arm, old, ok=False)
+            after = self.row(arm, new, ok=False)
+            self.a.check_observations([before])
+            self.a.check_observations([after])
+            with (
+                self.subTest(arm=arm),
+                self.assertRaisesRegex(ValueError, "SSE control"),
+            ):
+                self.a.check_observations([before, after])
+
     def test_unmeasured_encoded_bytes_are_not_inferred_from_body_length(self):
         for extra, measured in (
             ({"frame_bytes": 66}, 66),

@@ -22,6 +22,7 @@ import psutil
 from httpcore._async.connection_pool import AsyncPoolRequest
 from httpcore._backends.anyio import AnyIOStream
 from openai import AsyncStream
+from sdk_control import SSE_CONTROL_VERSION
 from stages import add_stages
 
 from src import codex_socket
@@ -161,6 +162,8 @@ class Trace:
     def request(self, content, protocol, logical=None):
         row = self.row
         row["protocol"] = protocol
+        if protocol == "HTTP":
+            row["sse_control_version"] = SSE_CONTROL_VERSION
         row["sends"] += 1
         row["body_bytes"] = len(content)
         sent = json.loads(content)

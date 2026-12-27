@@ -88,6 +88,7 @@ class TransportBenchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(bodies)), 1)
         self.assertEqual([r["reused"] for r in rows], [False, True, False, True])
         for row in rows:
+            self.assertEqual(row["sse_control_version"], 2)
             times = [
                 row[k + "_ms"]
                 for k in (

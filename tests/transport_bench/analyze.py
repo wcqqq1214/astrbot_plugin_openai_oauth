@@ -15,6 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from run import BASE, LAB, MODELS, ROOT
+from sdk_control import SSE_CONTROL_VERSION
 from stages import INTERVALS, add_stages
 
 HERE = Path(__file__).resolve().parent
@@ -277,6 +278,17 @@ def traces(spec):
 
 def check_observations(rows):
     """Apply the same protocol and account-independent checks on offline rebuilds."""
+    versions = {
+        r.get("sse_control_version", 1)
+        for t in rows
+        if t["arm"] in ("B", "C", "L")
+        for r in t["requests"]
+        if r.get("sends")
+    }
+    if len(versions) > 1 or not versions <= {1, SSE_CONTROL_VERSION}:
+        raise ValueError(
+            "Incompatible SSE control versions. Analyze each policy separately."
+        )
     for t in rows:
         arm = t["arm"]
         requests = t["requests"]
