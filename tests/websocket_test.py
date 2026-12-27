@@ -44,6 +44,12 @@ class WebSocketTests(RoutingFixture):
             )
         )
         self.enterContext(patch.object(ws, "proxy_bypass", return_value=True))
+        # The mock HTTP fallback and the loopback socket must see a stable
+        # route even when the host changes its system proxy mid-handshake.
+        self.http_proxies = {}
+        self.enterContext(
+            patch.object(provider_module, "getproxies", return_value=self.http_proxies)
+        )
         for source in self.conf["provider_sources"]:
             source["proxy"] = ""
         await self.registry.edit("local", routing_mode="fixed")
@@ -604,6 +610,25 @@ class WebSocketTests(RoutingFixture):
         self.assertNotEqual(
             self.upgrades[0]["authorization"], self.upgrades[1]["authorization"]
         )
+        self.assertEqual(self.messages[0]["input"], HISTORY)
+
+    async def test_proxy_change_during_upgrade_blocks_both_sends(self):
+        connect = self.pool._connect
+
+        async def change_route(route):
+            conn = await connect(route)
+            self.http_proxies["https"] = "http://replacement.invalid:8080"
+            return conn
+
+        with (
+            patch.object(self.pool, "_connect", change_route),
+            self.assertRaises(provider_module.CredentialSourceError),
+        ):
+            await self.ask()
+        self.assertFalse(self.messages or self.requests)
+        self.assertFalse(self.pool._idle or self.pool._active)
+        await self.ask(HISTORY)
+        self.assertEqual(len(self.upgrades), 2)
         self.assertEqual(self.messages[0]["input"], HISTORY)
 
     async def test_uncertain_write_never_replays_or_switches_accounts(self):
