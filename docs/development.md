@@ -41,6 +41,18 @@ provider switch, replaced tool, missing deltas or an observer error may leave
 the preview incomplete. Always handle the actual tool call independently.
 AstrBot owns validation hooks, final permissions and execution.
 
+The first nonempty fragment delivered to an active observer blocks automatic
+replay, even if that callback raises. Merely assembling a local function's
+arguments does not execute the tool. Before delivery, explicit upstream
+failures remain eligible for normal retry and account routing. Hosted tool
+activity and uncertain WebSocket delivery still block replay. Quota exhaustion
+is recorded independently so the next request can use an available account.
+
+On interruption before any public output, streaming clients receive one
+error chunk followed by a terminal error carrying the same text. Render the
+text once. AstrBot's non-streaming runner discards chunks and can still try
+a configured fallback provider on terminal errors.
+
 ## Local checks
 
 The plugin's `uv` environment contains development dependencies only. AstrBot supplies `httpx`, `aiohttp`, the OpenAI SDK, `cryptography`, and Pillow at runtime, so `requirements.txt` and `pyproject.toml` keep additional runtime dependencies empty.

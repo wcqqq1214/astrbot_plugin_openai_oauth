@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.0"><img src="https://img.shields.io/badge/version-2.12.0-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.0"></a>
+  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.1"><img src="https://img.shields.io/badge/version-2.12.1-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.1"></a>
   <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/wcqqq1214/astrbot_plugin_openai_oauth/test.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests" alt="Tests"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-%E2%89%A54.27.1-0EA5E9?style=flat-square" alt="AstrBot ≥ 4.27.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-%E2%89%A53.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python ≥ 3.12"></a>
@@ -151,6 +151,10 @@ Supported levels: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (mo
 | `image_account` | *(empty)* | Restrict image generation to a specific account ID. Blank follows the active chat account. |
 
 Existing configurations need no migration. Keep the default for routine use. Try `auto` if a proxy frequently interrupts long HTTP streams. WebSocket needs a working HTTP upgrade. Automatic mode keeps SOCKS traffic on HTTP. The plugin avoids resending an ambiguous or partially delivered generation. See the [transport design](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/upstream-transport.md) and [measurements](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/transport-results.md) in Chinese.
+
+In `auto` mode, an advertised WebSocket size limit or an explicit size rejection before response creation is remembered in memory for that account source for 10 minutes. Oversized requests go directly over HTTP. Smaller requests and incremental turns can still reuse WebSockets. Changing credentials or the configured proxy clears the limit.
+
+After an observer receives tool arguments or a hosted tool starts, the plugin will not resend the request. In non-streaming mode, AstrBot discards chunks and may try a configured fallback model after an interruption. To avoid duplicate actions, use streaming or disable cross-model fallback in AstrBot.
 
 For long generations, check the provider's `timeout`. HTTP measures inactivity between reads. WebSocket measures the time between application messages, and heartbeats do not reset that timer. One successful test had a gap of over 150 seconds between application events. Tool execution has its own timeout.
 

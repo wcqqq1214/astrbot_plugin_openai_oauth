@@ -1,5 +1,23 @@
 # Changelog
 
+## [v2.12.1] - 2026-12-27
+
+### 优化与修复
+
+- 默认仍使用 HTTP/1.1 SSE。正常完成后，即使收到 `[DONE]` 尾帧也会在原有的 100 毫秒上限内读完响应，方便后续请求复用连接。
+- 普通函数的参数还未交付时，明确的临时错误和额度耗尽仍按原有规则重试或切换账号。参数已交给观察者或上游工具已启动时不重放，耗尽的账号仍会进入冷却。
+- 工具已开始但正文尚未输出时，流式请求会发送中断提示并保留错误终态，防止 AstrBot 再调用备用模型。
+- 复用 WebSocket 时，拒绝无法归属到本轮的响应 ID，避免迟到的错误帧引发误重试或误换号。仅带错误码的明确服务故障与 SSE 使用相同的重试预算。
+- 按账号来源临时记住 WebSocket 消息大小上限。自动模式下，超限请求走 HTTP，较小请求仍可复用 WebSocket。更换凭证或配置的代理后清除限制。
+
+### Improvements and fixes
+
+- HTTP/1.1 SSE remains the default. After completion, drain the response within the existing 100 ms deadline even when the server sends a `[DONE]` marker, keeping the connection reusable.
+- Restore retry and account failover on explicit errors before local function arguments reach a consumer. After preview delivery or hosted tool activity, record quota exhaustion without replaying the request.
+- Report an interruption before the first text delta as a streaming error and a terminal failure when a tool has already started. This prevents AstrBot from trying a fallback model in streaming mode.
+- Reject unbound response IDs on reused WebSockets before handling errors. Recognized service error codes without a status follow the same retry budget as SSE.
+- Remember WebSocket message size limits temporarily per account source. Automatic mode sends oversized requests over HTTP and keeps small requests eligible for WebSocket reuse. Changing credentials or the configured proxy clears the limit.
+
 ## [v2.12.0] - 2026-12-27
 
 ### 新增

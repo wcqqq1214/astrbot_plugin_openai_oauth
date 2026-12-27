@@ -1,12 +1,14 @@
 # Codex 上游传输设计
 
-本次改动只覆盖聊天的 Responses 请求，包括工具和图文输入。设备码、刷新、模型目录、额度查询、原生图像生成和 WebChat 传输仍走各自原有路径。[实测结果](transport-results.md)给出默认设置的依据。以下发布版与开发分支的核对时间为 2026 年 12 月 26 日 19 时 43 分 UTC。
+本次改动只覆盖聊天的 Responses 请求，包括工具和图文输入。设备码、刷新、模型目录、额度查询、原生图像生成和 WebChat 传输仍走各自原有路径。[实测结果](transport-results.md)给出默认设置的依据。原版对照核对于 2026 年 12 月 26 日 19 时 43 分 UTC。v2.12.1 的 Magpie 对照更新到 2026 年 12 月 27 日 09 时 02 分 UTC。
 
 ## 原版的连接在哪里断开
 
 基线为 [a7eaf4d](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/tree/a7eaf4d88b39bc0ea1a26adc38fa91127ea31771)。原版按账号来源复用 httpx 客户端，每次用 `with_options` 绑定当前令牌、请求头和已选账号的 transport。SDK 自带重试已关闭。上层路由、凭证协调和请求统计各有边界。新建 SDK 包装对象本身不会强制 TCP 重连。
 
 原版在拿到终态后立即退出消费并关闭 SDK 流。HTTP/1.1 的分块结束标记可能仍在未读的数据里，httpcore 无法把这条连接当作空闲连接交给下个请求。只延长 Keep-Alive 无法解决这种提前关闭。现在先逐个转发增量，终态解析成功后再给 SDK 最多 100 ms 读到 EOF。尾部异常或迟到不推翻已完成的响应。超过上限直接关流，调用方取消仍会传播。连接池上限沿用 100 个连接和 20 个空闲槽，空闲保留时间从 httpx 默认的 5 秒延长至 60 秒。并发换凭证时先登记新客户端，再等待旧客户端退出。
+
+部分服务在终态后另发 `data: [DONE]`。例如 [OpenAI Python SDK 2.23.0](https://github.com/openai/openai-python/blob/v2.23.0/src/openai/_streaming.py#L156-L210) 在这行停止解析并关闭响应，底层 HTTP 数据可能还没读完。v2.12.1 的 `_CodexSSEStream` 继承 `AsyncStream[object]`，只在终态成功交付给内部解析器后丢弃剩余的 SSE 帧，让同一次读取走到 HTTP EOF。没有增加等待预算。升级 SDK 时需复查其内部 `_iter_events` 接口，运行 [SSE 连接复用和取消测试](../tests/stream_retry_test.py)。
 
 ## 请求路径和失败边界
 
@@ -18,11 +20,33 @@
 | 事件 | 处理方式 |
 | --- | --- |
 | 不支持的代理、请求选项、握手不可用、发送前超限 | 自动模式回到原完整 SSE 请求。仅 WS 模式明确失败。WS 只用 HTTP(S) 代理，沿用 HTTPS 的系统路由，禁用重定向和 Cookie 持久化。 |
-| 消息过大 | 本地单条消息上限 16 MiB。握手返回更小的 `x-codex-websocket-max-message-bytes` 时按更小值处理。收到明确的 1009、413 等拒绝时，只有在 `response.created` 之前且预算允许才可转 HTTP。 |
+| 消息过大 | 本地上限 16 MiB。握手中的 `x-codex-websocket-max-message-bytes` 是允许的最大值，1009、413、`payload_too_large` 拒绝的大小则从该值起回退。按实际发送的 UTF-8 字节数比较，含增量请求。只有在 `response.created` 之前且预算允许才可转 HTTP。 |
 | 连续两次连接故障 | 该来源在该 Provider 上暂走 HTTP 300 秒。成功或账号凭证更换清除失败计数。切换为仅 WS 可以主动验证。 |
 | 401、429、额度耗尽 | 交回原有登录刷新、限流和账号冷却逻辑。握手失败不会绕过认证。刷新后新请求使用新 HTTP 池和新 WS 握手，仍在使用旧租约的请求不会把旧连接交给新凭证。 |
-| 已发送但不确定是否执行、响应身份错误、流中断 | 丢弃连接。遇到发送后断线、已公开的正文或工具参数、已启动的原生工具，不盲目重发。公开流以错误响应结束，避免外层切换账号重复生成。 |
-| 主动取消 | 原样传播取消，关闭未完成流。只有成功终态且消费正常退出的连接可以进入空闲池。 |
+| 已发送但不确定是否执行、响应身份错误、流中断 | 丢弃连接。复用连接在新一轮 `response.created` 前收到带响应 ID 的错误，或创建后错误的 ID 与当前响应不符，均以中断结束。不能据此重发、换号、刷新凭证或记录错误的额度和大小限制。 |
+| 工具参数与重试 | 普通函数参数在内部拼装时仍可按明确的临时错误或额度错误恢复。即将调用已核验的观察者时标记已交付，即使回调报错也不重放。已交付正文或参数、已启动上游工具时，记录额度耗尽并终止本轮。 |
+| 错误码 | 无 HTTP 状态的流事件只按明确服务故障码处理临时故障，例如 `server_error` 和 `service_unavailable`。沿用原有尝试上限，未知错误不据此重发。 |
+| 主动取消 | 原样传播取消，关闭未完成流。已经发送请求的连接只有在成功终态且消费正常退出后才能回到空闲池。 |
+
+大小限制参考 [Magpie 的按字节降级](https://github.com/yetone/magpie/blob/214ed0ecd4d477e948cb81ed87daaaf7ae6cc6bd/internal/gateway/codex_socket.go#L165-L195) 和[发送前判断](https://github.com/yetone/magpie/blob/214ed0ecd4d477e948cb81ed87daaaf7ae6cc6bd/internal/gateway/codex_socket.go#L343-L371)。每个 Provider 按账号来源只记上限和单调时钟期限，10 分钟过期，凭证或配置的代理变化时清除。超限不计入连续连接故障，发送前判定超限也不拿走健康的空闲连接。已有连接仍遵守自身协商的上限。显式 `websocket` 模式遇到超限直接报错。
+
+如果尚未输出正文或推理分片就发生不可重放的中断，Provider 先交付一条可显示的错误分片，再以同一错误结束。已输出过分片则只交付错误终态。[AstrBot 流式路由回归](../tests/provider_routing_test.py)验证了工具预览后不会调用备用模型。非流式模式下，AstrBot 在路由层之前过滤分片，终态错误仍可能触发配置的跨模型回退。需要避免这种重发时，请使用流式模式或关闭框架的跨模型回退。
+
+## v2.12.1 回环对照
+
+在 AstrBot `f39e1ce71` 与 OpenAI Python SDK 2.23.0 下，对照 v2.12.0 的 `dc60267` 和修复后的 `7e03900`。只使用本机服务和模拟账号，顺序执行。HTTP 使用真实的 HTTP/1.1 分块传输。WebSocket 使用本机握手和消息，回退时用模拟 HTTP 服务记录请求。每组从空连接池开始。9 个场景每版各跑 10 组，再做每场景 20 组成对测试，新旧版各先跑 10 组。共记录 3,720 次调用，所有响应内容与预期相符，连接计数在两批测试中一致。
+
+| 序列 | v2.12.0 | v2.12.1 |
+| --- | --- | --- |
+| 三个账号各轮换三次，九次 SSE 终态后带 `[DONE]`，分别测立即发送和延迟 3 ms | 两组均用 9 条 TCP 连接 | 两组均用 3 条连接，每个账号各 1 条 |
+| 同样九次 SSE，无尾帧或仅附元数据 | 每组 3 条连接 | 每组 3 条连接 |
+| `auto` 握手声明 1024 字节上限。依次发送短问、两次跨会话大请求、原会话续问，开启增量 | 3 次握手，2 次 HTTP，续问发送全量 | 1 次握手，2 次 HTTP，续问带上前一响应 ID |
+| 两个会话依次发送含 4096 个汉字的输入，上游用 1009 拒绝大消息，随后发一次短问 | 2 次大消息上传，3 次 HTTP，短问走 HTTP | 1 次大消息上传，2 次 HTTP，短问走 WebSocket |
+| 前两个账号依次收到 429 限流，第三个可用 | 3 次握手，第三个账号成功 | 3 次握手，第三个账号成功 |
+
+配对耗时按整组顺序请求相加，差值为新版减旧版。SSE 立即发送 `[DONE]` 时，九次请求耗时差的中位数为 −40.2 ms，P90 为 +0.6 ms，20 对中有 17 对新版更快。延迟 3 ms 发送时为 −15.4 ms 和 +76.8 ms，12 对新版更快。四组无尾帧或元数据对照的中位差在 −13.8 至 +10.1 ms 之间。可以确认的是少建连接、少上传超限消息。这些回环耗时包含测试环境开销，不能推算线上首字时间或模型生成速度。
+
+对应的 [SSE 回归](../tests/stream_retry_test.py)覆盖尾帧拆包、迟到、超时与取消。[WebSocket 回归](../tests/websocket_test.py)覆盖大小边界、有效期、换号、旧登录的迟到拒绝和增量消息大小。
 
 ## 增量上下文和缓存
 
@@ -30,7 +54,7 @@
 - [continuation](../src/continuation.py) 仅在同一物理连接上记住上一成功响应 ID、非输入参数的摘要、历史前缀的摘要和条目数。前缀包括上次完整输入与可无损重放的输出。只移除历史适配器不重放的服务端 ID 和状态。单段最终文本、完整函数参数和加密推理必须与下一请求逐项对应。含引用、多段内容、不完整输出或无法确认的历史宁可使用全量请求。没有新增条目也不发送增量。
 - 历史编辑、裁剪、改系统指令、切换模型、工具、努力等级或缓存键等导致匹配失败时，请求携带完整上下文。模型自己返回的前一条 ID 必须与发送的 ID 对应。若明确收到 `previous_response_not_found` 且尚未开始响应，在原重试预算内另建连接发一次全量。若已经开始生成但回显不匹配，立即中止，不交付错误上下文中的文本。
 - 保持 `prompt_cache_key`、`session-id` 与 `thread-id` 的原策略。GPT-6.2 及以后沿用首条 developer 消息，协议之间不移动指令。缓存键用于路由提示，不能证明历史相同。用 `input_tokens_details.cached_tokens` 观察实际复用。上下文增量是上传优化，后端仍可以按完整上下文统计输入。参考 [OpenAI 提示词缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching)。
-- 连接及续接状态只存在进程内。没有新增聊天记录、凭证文件、响应 ID 数据库或后台预热任务。WebSocket 握手本身需要当前的鉴权头。空闲连接淘汰、重新登录或 Provider 终止后，相应的续接状态不再可用。
+- 连接及续接状态只存在进程内。即使关闭增量，每条连接也会暂存最近一次成功响应的 ID，用于拒绝重复或迟到的事件，连接关闭时清除。没有新增聊天记录、凭证文件、响应 ID 数据库或后台预热任务。WebSocket 握手本身需要当前的鉴权头。空闲连接淘汰、重新登录或 Provider 终止后，相应的续接状态不再可用。
 
 ## 与官方 Codex 对照
 
@@ -48,6 +72,8 @@
 [官方公开 API WebSocket 指南](https://developers.openai.com/api/docs/guides/websocket-mode/) 描述的是 `/v1/responses`，包括长工具链、预热、续接和用 `stream_id` 并发。这里实测的是 ChatGPT Codex Backend。保留独占租约和独立并发连接，不把公开 API 的多路复用、状态存储或缓存保证外推到该后端。上游采用长连接的主要价值在于多步任务复用通道、缩小每次续传，并可避开某些 HTTP 中间设备的流限制。首个工具参数何时生成仍由服务端决定。
 
 ## 与 Magpie 对照
+
+v2.12.1 在 [Magpie 的后续四个提交](https://github.com/yetone/magpie/compare/0577570158599fb1402f55de38453328ff528754...214ed0ecd4d477e948cb81ed87daaaf7ae6cc6bd)和[之后的 93 个提交](https://github.com/yetone/magpie/compare/214ed0ecd4d477e948cb81ed87daaaf7ae6cc6bd...78e6cd318f2bd1eca4d45713e154dbd623a5a678)之后分别比较了十个文件的内容。[codex_backend.go](https://github.com/yetone/magpie/blob/78e6cd318f2bd1eca4d45713e154dbd623a5a678/internal/gateway/codex_backend.go#L165-L182) 更新了模型路由、候选账号处理与配置读取，[codex_warmup.go](https://github.com/yetone/magpie/blob/78e6cd318f2bd1eca4d45713e154dbd623a5a678/internal/provider/codex_warmup.go#L675) 修改了配置读取。其余八个文件内容一致，包括本文参考的消息大小判断与连接复用实现。
 
 下表链接锁定 [v0.1.7772](https://github.com/yetone/magpie/releases/tag/v0.1.7772) 的源码。对比 [v0.1.7756 到该版](https://github.com/yetone/magpie/compare/v0.1.7756...v0.1.7772)，所列文件中只有网关 backend 的候选账号筛选有变动。从该版到 [v0.1.7780](https://github.com/yetone/magpie/compare/v0.1.7772...v0.1.7780) 的 13 个提交，以及随后 [HEAD 快照的一个提交](https://github.com/yetone/magpie/compare/v0.1.7780...0577570158599fb1402f55de38453328ff528754) 都没有再修改这十个文件。
 
