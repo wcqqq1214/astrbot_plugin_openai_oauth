@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.2"><img src="https://img.shields.io/badge/version-2.12.2-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.2"></a>
+  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.3"><img src="https://img.shields.io/badge/version-2.12.3-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.3"></a>
   <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/wcqqq1214/astrbot_plugin_openai_oauth/test.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests" alt="Tests"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-%E2%89%A54.27.1-0EA5E9?style=flat-square" alt="AstrBot ≥ 4.27.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-%E2%89%A53.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python ≥ 3.12"></a>
@@ -151,6 +151,8 @@
 | `image_account` | 留空 | 指定允许生图的账号 ID；留空时跟随当前对话账号。 |
 
 已有配置无需迁移。日常使用保留默认值。若代理经常中断长时间的 HTTP 流，可以试用 `auto`。正在生成的请求断线后不会无条件重发。WebSocket 需要代理支持协议升级，SOCKS 代理在自动模式下沿用 HTTP。详见[传输设计](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/upstream-transport.md)和[测试结果](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/transport-results.md)。
+
+同一账号来源的多个 Provider 可以复用空闲 HTTP 连接。切换模型时，如果上次响应已读完、连接仍然有效，就能省去重新建连的时间。每个 Provider 的 Cookie 和自定义请求头各自独立。不同账号、代理或新旧凭证之间不会共用连接。
 
 在 `auto` 模式下，若上游声明了 WebSocket 大小上限，或在创建响应前明确拒绝了过大的消息，插件会在内存中记住该来源的限制 10 分钟。超限请求直接用 HTTP，短问与较小的增量请求仍可复用 WebSocket。更换凭证或配置的代理后会重新判断。
 

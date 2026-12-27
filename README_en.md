@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.2"><img src="https://img.shields.io/badge/version-2.12.2-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.2"></a>
+  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.3"><img src="https://img.shields.io/badge/version-2.12.3-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.3"></a>
   <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/wcqqq1214/astrbot_plugin_openai_oauth/test.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests" alt="Tests"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-%E2%89%A54.27.1-0EA5E9?style=flat-square" alt="AstrBot ≥ 4.27.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-%E2%89%A53.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python ≥ 3.12"></a>
@@ -151,6 +151,8 @@ Supported levels: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (mo
 | `image_account` | *(empty)* | Restrict image generation to a specific account ID. Blank follows the active chat account. |
 
 Existing configurations need no migration. Keep the default for routine use. Try `auto` if a proxy frequently interrupts long HTTP streams. WebSocket needs a working HTTP upgrade. Automatic mode keeps SOCKS traffic on HTTP. The plugin avoids resending an ambiguous or partially delivered generation. See the [transport design](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/upstream-transport.md) and [measurements](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/blob/main/docs/transport-results.md) in Chinese.
+
+Providers using the same account source can reuse idle HTTP connections. Switching models can skip connection setup when the previous response has been fully read and the connection is still usable. Each provider keeps its own cookies and custom headers. Different accounts, proxies and credential revisions use separate connections.
 
 In `auto` mode, an advertised WebSocket size limit or an explicit size rejection before response creation is remembered in memory for that account source for 10 minutes. Oversized requests go directly over HTTP. Smaller requests and incremental turns can still reuse WebSockets. Changing credentials or the configured proxy clears the limit.
 

@@ -7,7 +7,7 @@
 - `runtime.py`: shared configuration, compatibility validation, and credential coordinator setup.
 - `provider.py`: AstrBot provider adapter, retry handling, account routing, and stream orchestration.
 - `codex_request.py` and `codex_stream.py` shape Responses requests and consume the same events from SSE and WebSocket.
-- `transport_pool.py`, `codex_socket.py` and `continuation.py` manage per-account HTTP clients, exclusive WebSocket leases and exact context matching. See the [transport design](upstream-transport.md) and [benchmark guide](../tests/transport_bench/README.md).
+- `transport_pool.py`, `codex_socket.py` and `continuation.py` manage account-scoped HTTP connections, provider-local clients, exclusive WebSocket leases and exact context matching. See the [transport design](upstream-transport.md) and [benchmark guide](../tests/transport_bench/README.md).
 - `codex_search.py`, `scoped_search.py`, `chatui_citations.py`, `bot_citations.py`: native `web_search` call tracking, image search and per-query search filters, ChatUI inline source cards, image-generation loading indicator, duplicate-link collapsing, and platform-adaptive bot citations (inline links, action-row buttons, or trailing source lists).
 - `oauth.py`, `login.py`: OAuth constants/requests, background npm Codex CLI version discovery, device-login sessions, and task cleanup.
 - `web_api.py`: authenticated WebUI endpoints under `/astrbot_plugin_openai_oauth/`.

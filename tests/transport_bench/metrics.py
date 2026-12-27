@@ -393,7 +393,7 @@ class Trace:
             stage = "connect"
         elif kind == "start_tls":
             # With an HTTPS proxy the outer TLS belongs to the connection.
-            # httpcore reports the post-CONNECT handshake as http_proxy.start_tls.
+            # httpcore reports the post-CONNECT handshake as proxy.start_tls.
             outer = self._tunnel and phase == "connection.start_tls"
             stage = "proxy_tls" if outer else "tls"
         elif kind in (

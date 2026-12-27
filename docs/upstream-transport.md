@@ -2,6 +2,17 @@
 
 本次改动只覆盖聊天的 Responses 请求，包括工具和图文输入。设备码、刷新、模型目录、额度查询、原生图像生成和 WebChat 传输仍走各自原有路径。[实测结果](transport-results.md)给出默认设置的依据。原版对照核对于 2026 年 12 月 26 日 19 时 43 分 UTC。v2.12.1 的 Magpie 对照更新到 2026 年 12 月 27 日 09 时 02 分 UTC。
 
+## v2.12.3 的同账号连接复用
+
+AstrBot 为不同模型创建独立的 Provider。过去每个实例各自缓存 HTTP 客户端，同一账号从模型 A 切换到 B 时，即使 A 的连接空闲，B 也要重新连接。现在由凭证协调器管理每个账号来源的 HTTP 连接。参考 Magpie [按路由查找或创建传输层](https://github.com/yetone/magpie/blob/5ac6a95b2bd881a6b5041d70cc7ee4bcc273dffe/internal/netproxy/netproxy.go#L382-L431)和[对 Codex 后端使用 HTTP/1.1](https://github.com/yetone/magpie/blob/5ac6a95b2bd881a6b5041d70cc7ee4bcc273dffe/internal/provider/codex_http1.go#L9-L23)的实现。这里还要求账号来源和登录凭证匹配，避免不同来源通过相同代理时共用连接。
+
+- 同一协调器内按来源 ID 分开。再核对账号、登录方式、访问令牌、刷新令牌、目标地址、代理设置、TLS 上下文和事件循环。显式代理优先，未指定代理时跟随 HTTPX 的环境代理和 `NO_PROXY`。路由摘要只存在内存中。
+- 每个 Provider 和来源组合保留自己的 HTTPX 客户端，包括 Cookie。每次请求重新绑定认证和请求头。共享的网络客户端只负责按 URL 选择底层传输和关闭连接。借用方通过 [HTTPX 自定义传输接口](https://www.python-httpx.org/advanced/transports/)转发。选择传输依赖 [HTTPX 0.28.1 的内部方法](https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L1474-L1484)，该方法缺失、SDK 使用其他 HTTP 模块或客户端工厂被替换时沿用私有连接池。
+- 每个来源只保留当前路由。登录刷新后停止发放旧连接，后续请求遇到路由变化也会重建。移除一个 Provider 只释放它在各个来源上的客户端，其余实例可以继续使用共享连接。最后一个使用者离开、账号停用或删除、插件卸载时退役相应连接。活跃请求在退出租约后释放资源。
+- 复用依赖 HTTP/1.1 响应体已读完、未达到原有 60 秒空闲期限以及对端仍保留连接。首个请求仍需要握手。没有预热流量，不改变账号选择、重试预算、SSE 解码或 WebSocket 的独占策略。沿用同一账号发起的工具请求仍需通过发送前的身份检查。
+
+基准测试参考 [Magpie 逐次记录建连、复用和写入](https://github.com/yetone/magpie/blob/5ac6a95b2bd881a6b5041d70cc7ee4bcc273dffe/internal/gateway/nettrace.go#L88-L142)的做法。代理的 CONNECT 有自己的请求头和响应头，不能作为业务 POST 的时间戳。HTTP 和 HTTPS 代理分别记录隧道应答及可选的外层握手。成功的目标 TLS 握手才有 `tls_ms`，失败阶段和代理错误单列。复用时该字段留空。详见[字段说明](../tests/transport_bench/README.md#request-timing)和[代理回归测试](../tests/transport_bench_test.py)。
+
 ## v2.12.2 的重试和读尾边界
 
 失败快照可能是第一次出现上游工具调用的地方。SSE 和 WebSocket 都检查 `response.output` 中的工具项。即使只有失败终态，看到搜索、图像生成等上游动作后也会停止重试、切换账号和切换传输。本轮明确耗尽额度时仍登记冷却。未交付的本地 `function_call` 参数沿用原有恢复规则。

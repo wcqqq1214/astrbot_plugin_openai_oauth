@@ -1,5 +1,19 @@
 # Changelog
 
+## [v2.12.3] - 2026-12-27
+
+### 优化与修复
+
+- 同一账号来源的多个 Provider 可以复用空闲 HTTP 连接，切换模型时有机会省去一次代理建连和 TLS 握手。每个 Provider 各自维护 Cookie 和请求头。默认仍为 HTTP/1.1 SSE，保留逐事件增量解码。
+- 凭证或代理变化时更换连接池。停用账号、移除 Provider 或卸载插件时停止发放相关连接，正在读取的响应可以正常结束。
+- 修正基准测试将代理 CONNECT 误认为业务请求已经发送的问题。分别记录每次尝试的代理握手、隧道应答、目标握手、请求体写入和失败阶段。
+
+### Improvements and fixes
+
+- Let providers on the same account source reuse idle HTTP connections across model switches. Each provider keeps its own cookies and headers. HTTP/1.1 SSE and incremental event decoding remain the defaults.
+- Rotate connections when credentials or proxy settings change. Stop issuing affected leases when an account is disabled, a provider is removed or the plugin unloads. Let active responses finish.
+- Fix benchmark traces that counted proxy CONNECT as a completed POST. Track proxy TLS, CONNECT responses, origin TLS, request writes and failures for each attempt.
+
 ## [v2.12.2] - 2026-12-27
 
 ### 优化与修复
