@@ -22,6 +22,7 @@ import psutil
 from httpcore._async.connection_pool import AsyncPoolRequest
 from httpcore._backends.anyio import AnyIOStream
 from openai import AsyncStream
+from stages import add_stages
 
 from src import codex_socket
 
@@ -34,6 +35,9 @@ KINDS = {
     "response.in_progress": "progress",
     "response.reasoning_text.delta": "reasoning",
     "response.reasoning_summary_text.delta": "reasoning",
+    "response.reasoning.delta": "reasoning",
+    "response.reasoning_summary.delta": "reasoning",
+    "response.custom_tool_call_input.delta": "custom_input",
     "response.output_text.delta": "text",
     "response.refusal.delta": "refusal",
     "response.function_call_arguments.delta": "args",
@@ -50,6 +54,7 @@ KINDS = {
     "error": "error",
 }
 BODIES = {"text", "args"}
+CONTENT = BODIES | {"reasoning", "refusal", "custom_input"}
 
 
 def get(obj, name, default=None):
@@ -120,6 +125,7 @@ class Trace:
         self.last_raw = None
         self.last_decoded = None
         self.response = None
+        self.http_response = None
         self.sentences = False
         self.meaningful = []
         self._started = {}
@@ -213,8 +219,26 @@ class Trace:
         row.setdefault("first_event_ms", stamp)
         kind = KINDS.get(get(event, "type"), "other")
         row["events"].append([stamp, kind, self._raw])
+        # Like magpie's Responses classifier, distinguish content (including
+        # reasoning and tool starts) from text and actual provider callbacks.
+        filled = kind in CONTENT and bool(str(get(event, "delta", "") or "").strip())
+        if filled:
+            row.setdefault("first_content_ms", stamp)
+        if kind == "item":
+            if "first_item_ms" not in row:
+                row["first_item_ms"] = stamp
+                if self.wire_ms is not None:
+                    row["first_item_network_ms"] = self.wire_ms
+            item_type = get(get(event, "item"), "type")
+            if item_type == "reasoning":
+                row.setdefault("first_reasoning_item_ms", stamp)
+            elif item_type in ("function_call", "custom_tool_call"):
+                row.setdefault("first_tool_ms", stamp)
+                row.setdefault("first_content_ms", stamp)
         if kind == "created":
-            row["created_ms"] = stamp
+            row.setdefault("created_ms", stamp)
+            if self.wire_ms is not None:
+                row.setdefault("created_network_ms", self.wire_ms)
             response = get(event, "response")
             model = get(response, "model")
             row["model_ack"] = (
@@ -230,10 +254,7 @@ class Trace:
                     for k, v in values.items()
                     if re.fullmatch(r"[a-z_]{1,60}", k) and type(v) in (int, float)
                 }
-        if (
-            kind in BODIES | {"reasoning"}
-            and str(get(event, "delta", "") or "").strip()
-        ):
+        if filled:
             row.setdefault("first_" + kind + "_ms", stamp)
             row["last_" + kind + "_ms"] = stamp
             if self.wire_ms is not None:
@@ -262,6 +283,8 @@ class Trace:
         if kind in {"completed", "incomplete", "failed", "error"}:
             row["terminal"] = kind
             row["terminal_ms"] = stamp
+            if self.wire_ms is not None:
+                row["terminal_network_ms"] = self.wire_ms
             self.response = get(event, "response")
             usage = get(self.response, "usage")
             if usage is not None:
@@ -332,6 +355,7 @@ class Trace:
         row["interrupted"] = bool(
             row["sends"] and (not row["success"]) and not row.get("terminal")
         )
+        add_stages(row)
         return row
 
     async def httpcore(self, name, info):
@@ -426,6 +450,7 @@ def instrument(stack: ExitStack):
             trace.request(request.content, "HTTP")
             request.extensions["trace"] = trace.httpcore
             response = await original(self, request, *args, **kwargs)
+            trace.http_response = response
             trace.row.update(
                 protocol=response.http_version,
                 status=response.status_code,
@@ -439,26 +464,38 @@ def instrument(stack: ExitStack):
     @wrapper(httpx.Response, "aiter_raw")
     async def raw(original, self, *args, **kwargs):
         trace = current.get()
+        tracked = trace is not None and self is trace.http_response
         async for b in original(self, *args, **kwargs):
-            if trace:
+            if tracked:
                 trace.raw()
             yield b
+        # Only natural exhaustion counts. Cancellation and [DONE] are not EOF.
+        if tracked:
+            trace.first("http_eof_ms")
 
     @wrapper(httpx.Response, "aiter_bytes")
     async def decoded_bytes(original, self, *args, **kwargs):
         trace = current.get()
         async for b in original(self, *args, **kwargs):
-            if trace:
+            if trace and self is trace.http_response:
                 trace.read()
             yield b
 
     @wrapper(AsyncStream, "__aiter__")
     async def sse(original, self):
         trace = current.get()
-        async for event in original(self):
-            if trace:
-                trace.decoded(event)
-            yield event
+        tracked = trace is not None and self.response is trace.http_response
+        draining = tracked and getattr(self, "draining", False)
+        if draining:
+            trace.first("drain_start_ms")
+        try:
+            async for event in original(self):
+                if tracked:
+                    trace.decoded(event)
+                yield event
+        finally:
+            if draining:
+                trace.first("drain_end_ms")
 
     @wrapper(codex_socket.SocketPool, "_connect")
     async def connect(original, self, route):

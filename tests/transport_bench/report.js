@@ -18,8 +18,26 @@ const axes = {
   elapsed_ms:["整轮完成","本轮所有 Provider 请求结束，含必要的阶段协调。浏览器收尾单列。"],
   paid_elapsed_ms:["含预热的整轮完成","整轮完成加上提前握手耗时，含并行握手时的实际墙钟时间。"],
   request_useful_ms:["单请求首个有效输出","每次请求独立计时。可按连接复用、缓存或增量上传状态筛选。","request"],
-  request_first_text_ms:["单请求首个正文","从该请求开始到交付第一个非空白正文增量。","request"],
-  request_first_args_ms:["单请求首个工具参数","从该请求开始到交付第一个非空白工具参数增量。","request"],
+  request_first_text_ms:["单请求首个正文","从该请求开始到解码第一个非空白正文增量。","request"],
+  request_first_args_ms:["单请求首个工具参数","从该请求开始到解码第一个非空白工具参数增量。","request"],
+  provider_text_ms:["正文首次回调","从请求开始到 Provider 交付首个非空白正文片段。","request"],
+  provider_args_ms:["参数首次回调","从请求开始到工具观察器收到首个非空白参数片段。","request"],
+  created_ms:["响应创建","收到并解码 response.created 的时间。","request"],
+  first_item_ms:["首个输出项","首次解码 output_item.added，可能是推理项或空消息。","request"],
+  first_reasoning_item_ms:["首个推理项","上游首次声明推理项，无需出现推理正文。","request"],
+  first_reasoning_ms:["首个推理增量","首个非空白推理或摘要增量。","request"],
+  first_tool_ms:["首次工具声明","首个函数或自定义工具调用项的起点。","request"],
+  first_content_ms:["首个内容信号","包含推理、工具声明、参数、拒绝或正文。正文首次回调另计。","request"],
+  sent_to_created_ms:["写完到响应创建","请求体交给传输层到解码响应创建事件。","request"],
+  created_to_item_ms:["创建到首项","响应创建与首个输出项的解码时间差。含上游处理、网络和本地调度。","request"],
+  created_to_item_network_ms:["创建到首项的读取间隔","两个事件所对应的用户态解密读取时间差。","request"],
+  item_to_provider_ms:["首项到首次回调","首个输出项到 Provider 第一次交付有效正文或参数。","request"],
+  provider_to_terminal_ms:["首次回调到终态","第一次交付有效增量到解码终态。","request"],
+  terminal_tail_ms:["终态到请求结束","终态解码后完成组装、清理和最终交付的总用时。","request"],
+  terminal_network_to_exit_ms:["终态读取到请求结束","终态所在的解密读取至请求结束。同批较早事件的处理也包含在内。","request"],
+  terminal_to_drain_ms:["终态到开始读尾","终态解码到 SDK 再次迭代并丢弃剩余 SSE 数据。","request"],
+  drain_ms:["HTTP 读尾","实测的读尾区间，包含 SDK 清理。跳过读尾时留空。","request"],
+  drain_to_exit_ms:["读尾后收尾","SDK 读尾结束至请求结束。","request"],
   request_elapsed_ms:["单请求完成","单个子请求从开始到结束，包含终态处理和关闭。","request"],
   after_send_ms:["写入后等待有效输出","从请求体写入完成到解码出首个正文或工具参数，含上游处理和往返。","request"],
   tcp_ms:["本地代理 TCP","与本机代理建立 TCP 连接的时间，远端连接耗时不可见。","request"],
@@ -122,7 +140,7 @@ function turn(t) {
       }
     }
     for(const [key,end,start] of [
-      ["after_send_ms","useful_ms","sent_ms"],["network_to_provider_ms","provider_ms","useful_network_ms"],["ui_queue_ms","parser_feed_ms","text_ingest_ms"],
+      ["ui_queue_ms","parser_feed_ms","text_ingest_ms"],
       ["text_network_span_ms","last_text_network_ms","first_text_network_ms"],["args_network_span_ms","args_done_network_ms","first_args_network_ms"]]){
       if(Number.isFinite(r[end])&&Number.isFinite(r[start]))r[key]=r[end]-r[start];
     }
@@ -480,12 +498,17 @@ function details(t,source) {
     html+=`<p class="note">相对本请求起点。整轮内偏移 ${fine(r.offset_ms)}。${r.error?"错误类别 "+r.error:""}</p>`;
     html+=timeline([["TLS 完成",r.tls_end_ms],["WS 握手完成",r.ws_ready_ms],["请求发送完成",r.sent_ms],
       ["HTTP 响应头",r.headers_ms],["WS 首帧",r.first_frame_ms],["首个事件",r.first_event_ms],["响应创建",r.created_ms],
-      ["首个推理摘要",r.first_reasoning_ms],["有效数据到达",r.useful_network_ms,true],
-      ["首个正文",r.first_text_ms,true],["首个参数",r.first_args_ms,true],["首次回调",r.provider_ms],["参数收齐",r.args_done_ms],
-      ["最后有效输出",r.last_useful_ms],["上游终态",r.terminal_ms],["请求结束",r.elapsed_ms]]);
+      ["首个输出项",r.first_item_ms],["首个推理项",r.first_reasoning_item_ms],["首个推理增量",r.first_reasoning_ms],
+      ["首次工具声明",r.first_tool_ms],["首个内容信号",r.first_content_ms],["有效数据到达",r.useful_network_ms,true],
+      ["正文解码",r.first_text_ms],["参数解码",r.first_args_ms],["正文首次回调",r.provider_text_ms,true],
+      ["参数首次回调",r.provider_args_ms,true],["参数收齐",r.args_done_ms],
+      ["最后有效输出",r.last_useful_ms],["终态数据读取",r.terminal_network_ms],["上游终态",r.terminal_ms],
+      ["开始读尾",r.drain_start_ms],["HTTP 正常读完",r.http_eof_ms],["读尾结束",r.drain_end_ms],["请求结束",r.elapsed_ms]]);
     html+=metrics([["代理 TCP",fine(r.tcp_ms)],["TLS 建连",fine(r.tls_duration_ms)],["WS 升级",fine(r.ws_upgrade_ms)],
       ["HTTP 等待 / WS 查找",fine(r.pool_wait_ms??r.pool_lookup_ms)],["上传负载",number(r.body_bytes)+" B"],["写入时间",fine(r.send_ms)],
       ["读取到解码",fine(r.network_to_decode_ms)],["解码到回调",fine(r.decode_to_provider_ms)],["回调到 UI",fine(r.provider_to_ui_ms)],
+      ["写完到响应创建",fine(r.sent_to_created_ms)],["创建到首项",fine(r.created_to_item_ms)],["首项到首次回调",fine(r.item_to_provider_ms)],
+      ["回调到终态",fine(r.provider_to_terminal_ms)],["终态到结束",fine(r.terminal_tail_ms)],["其中 HTTP 读尾",fine(r.drain_ms)],
       ["事件数",number(r.event_count)],["事件间隔 P50",fine(r.event_gap_p50_ms)],["事件间隔 P90",fine(r.event_gap_p90_ms)],
       ["输出跨度",fine(r.burst_ms)],["最长输出间隔",fine(r.effective_silence_ms)],["上游终态",human(r.terminal)],
       ["输入 / 缓存",number(r.input_tokens)+" / "+number(r.cached_tokens)],["输出 / 推理",number(r.output_tokens)+" / "+number(r.reasoning_tokens)],

@@ -15,6 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from run import BASE, LAB, MODELS, ROOT
+from stages import INTERVALS, add_stages
 
 HERE = Path(__file__).resolve().parent
 CASES = {
@@ -191,7 +192,7 @@ def clean(value, key=""):
         "utc": r"[0-9T+.:\-]{20,35}",
         "status": "live|complete|interrupted|drawing|draft|working",
         "terminal": "completed|incomplete|failed|error",
-        "events": r"created|progress|reasoning|text|refusal|args|args_done|item_done|item|completed|failed|incomplete|metadata|codex_meta|quota|server|error|other|response\.(?:created|in_progress|completed)|tool\.completed",
+        "events": r"created|progress|reasoning|text|refusal|args|args_done|custom_input|item_done|item|completed|failed|incomplete|metadata|codex_meta|quota|server|error|other|response\.(?:created|in_progress|completed)|tool\.completed",
         "transport": "http_sse|json_sse|websocket",
         "kind": "text|args",
         "path": "sdk|json_sse|socket|tool|missing_pong",
@@ -268,8 +269,6 @@ def traces(spec):
                         complete.add(identity)
                 short = t["model"].rsplit("-", 1)[1]
                 uid = f"{label}-{case:02d}-{short}-{arm}{t['rep'] + 1}"
-                for r in t["requests"]:
-                    annotate(t, r)
                 result.append({"id": uid, "study": label, "sample": group, **t})
     if len({r["id"] for r in result}) != len(result):
         raise ValueError("Duplicate turn identifier")
@@ -319,6 +318,7 @@ def annotate(t, r):
         and r["part"] in ("left", "right", "lead", "drawing")
         and r.get("reused") is not False
     )
+    add_stages(r)
     # Earlier traces recorded only the first and last nonblank timestamps.
     # A boundary gap longer than their entire span is provably the maximum.
     if "effective_silence_ms" not in r and "last_useful_ms" in r:
@@ -459,16 +459,11 @@ def request(t, r):
                 max(b - a for a, b in itertools.pairwise(reads)), 3
             )
     for dest, end, start in [
-        ("after_send_ms", "useful_ms", "sent_ms"),
-        ("after_created_ms", "useful_ms", "created_ms"),
-        ("send_to_network_ms", "useful_network_ms", "sent_ms"),
         ("args_span_ms", "args_done_ms", "first_args_ms"),
         ("text_span_ms", "last_text_ms", "first_text_ms"),
         ("args_network_span_ms", "args_done_network_ms", "first_args_network_ms"),
         ("text_network_span_ms", "last_text_network_ms", "first_text_network_ms"),
-        ("network_to_provider_ms", "provider_ms", "useful_network_ms"),
         ("ui_queue_ms", "parser_feed_ms", "text_ingest_ms"),
-        ("terminal_tail_ms", "elapsed_ms", "terminal_ms"),
     ]:
         if row.get(end) is not None and row.get(start) is not None:
             row[dest] = round(r[end] - r[start], 3)
@@ -668,12 +663,20 @@ def comparisons(level, rows):
                 "sent_ms",
                 "send_ms",
                 "network_to_decode_ms",
-                "network_to_provider_ms",
                 "decode_to_provider_ms",
                 "provider_to_ui_ms",
                 "ui_queue_ms",
                 "provider_ms",
-                "after_send_ms",
+                "created_ms",
+                "first_item_ms",
+                "first_reasoning_item_ms",
+                "first_reasoning_ms",
+                "first_content_ms",
+                "first_tool_ms",
+                "provider_text_ms",
+                "provider_args_ms",
+                "terminal_ms",
+                *INTERVALS,
                 "args_done_ms",
                 "args_span_ms",
                 "text_span_ms",
@@ -834,6 +837,9 @@ def write_streams(folder, rows):
 
 def package(rows, folder, local, font=None):
     check_observations(rows)
+    for t in rows:
+        for r in t["requests"]:
+            annotate(t, r)
     if not local.keys() <= {"replay", "timeouts"}:
         raise ValueError("Unknown local control")
     local = clean(local)

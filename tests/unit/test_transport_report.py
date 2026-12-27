@@ -125,6 +125,8 @@ class ReportTests(unittest.TestCase):
             protocol="HTTP/2",
             reused=True,
             network_to_decode_ms=50,
+            terminal_network_ms=54,
+            terminal_ms=62,
             useful_network_ms=1,
             network_bytes=15,
             network_reads=[[1, 15]],
@@ -135,8 +137,49 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(result["shared_reads"])
         self.assertNotIn("network_to_decode_ms", result)
         self.assertNotIn("useful_network_ms", result)
+        self.assertNotIn("terminal_network_to_exit_ms", result)
         self.assertEqual(result["raw_to_decode_ms"], 0.25)
         self.assertEqual(r["network_reads"], [[1, 15]])
+
+    def test_single_send_stages_and_partial_historical_events(self):
+        r = self.request(
+            sent_ms=5,
+            created_ms=12,
+            events=[[12, "created", 1], [32, "item", 3], [35, "item", 3]],
+            provider_ms=41,
+            terminal_network_ms=61,
+            terminal_ms=65,
+            drain_start_ms=70,
+            drain_end_ms=84,
+        )
+        t = self.row("B", r)
+        self.a.annotate(t, r)
+        result = self.a.request(t, r)
+        self.assertEqual(result["first_item_ms"], 32)
+        self.assertEqual(result["sent_to_created_ms"], 7)
+        self.assertEqual(result["created_to_item_ms"], 20)
+        self.assertEqual(result["item_to_provider_ms"], 9)
+        self.assertEqual(result["provider_to_terminal_ms"], 24)
+        self.assertEqual(result["terminal_tail_ms"], 25)
+        self.assertEqual(result["terminal_network_to_exit_ms"], 29)
+        self.assertEqual(result["terminal_to_drain_ms"], 5)
+        self.assertEqual(result["drain_ms"], 14)
+        self.assertEqual(result["drain_to_exit_ms"], 6)
+        self.assertNotIn("first_content_ms", result)
+        self.assertNotIn("http_eof_ms", result)
+
+    def test_omit_cross_attempt_missing_or_reversed_stage_boundaries(self):
+        for r in (
+            self.request(sends=2, retries=1, sent_ms=1, created_ms=2, first_item_ms=5),
+            self.request(sent_ms=10, created_ms=8, first_item_ms=5),
+            self.request(sent_ms=1, first_item_ms=12),
+        ):
+            t = self.row("H", r)
+            self.a.annotate(t, r)
+            result = self.a.request(t, r)
+            self.assertNotIn("sent_to_created_ms", result)
+            self.assertNotIn("created_to_item_ms", result)
+            self.assertNotIn("drain_ms", result)
 
     def test_warmup_strategy_includes_second_send_and_tokens(self):
         first = self.row("N", self.request("generate"), case=18)

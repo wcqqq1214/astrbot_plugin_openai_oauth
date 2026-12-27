@@ -85,6 +85,7 @@ async def run():
                     await emit()
         else:
             await emit()
+            await out.write(b"data: [DONE]\n\n")
             await out.write_eof()
         return out
 
