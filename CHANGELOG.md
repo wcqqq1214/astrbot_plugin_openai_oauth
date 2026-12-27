@@ -1,5 +1,21 @@
 # Changelog
 
+## [v2.12.2] - 2026-12-27
+
+### 优化与修复
+
+- 失败响应里已有上游工具调用记录时，阻止同账号重试、换号重发和协议回退。额度耗尽仍会冷却，尚未交付的本地函数参数仍可恢复。
+- 修复 SDK 读尾或关流报错时可能吞掉调用方取消的问题。内部读尾超时仍保留完整回答。
+- HTTP/1.x 对端明确要求关闭时，终态后直接释放连接。默认仍为 HTTP/1.1 SSE，保留可复用连接的限时读尾和逐事件 JSON 解码。
+- 统一基准测试中类型化事件与 JSON 事件的读尾策略。新增响应创建、首个输出项、推理、工具、正文回调和 HTTP 收尾分阶段计时。
+
+### Improvements and fixes
+
+- Prevent retry, account failover and transport fallback when a failure snapshot shows hosted tool activity. Keep quota cooldown and recovery for undelivered local function arguments.
+- Preserve caller cancellation even when the SDK reports a close error during teardown. An internal drain timeout still preserves a completed answer.
+- Close immediately after completion when an HTTP/1.x peer requests closure. Keep HTTP/1.1 SSE as the default with bounded drains for reusable connections and incremental JSON decoding.
+- Align the typed and JSON benchmark controls through HTTP EOF. Record response creation, first output item, reasoning, tools, text delivery and teardown separately.
+
 ## [v2.12.1] - 2026-12-27
 
 ### 优化与修复

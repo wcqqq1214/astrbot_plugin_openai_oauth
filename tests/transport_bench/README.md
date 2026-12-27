@@ -1,6 +1,6 @@
 # Responses transport experiments
 
-The [study](../../docs/transport-results.md) and [design notes](../../docs/upstream-transport.md) describe the measured sample and runtime behavior. This directory is excluded from the plugin archive. No benchmark runs on plugin startup or in the integration suite.
+The [study](../../docs/transport-results.md) and [design notes](../../docs/upstream-transport.md) describe the measured sample and runtime behavior. This directory is excluded from the plugin archive. The integration suite checks timing and socket reuse against a loopback fixture. Live collection always requires an explicit opt-in.
 
 ## Inspect a result without credentials
 
@@ -12,10 +12,32 @@ From the original plugin root, regenerate the tables and page from the exported 
 uv run python tests/transport_bench/analyze.py \
   --from-report dist/transport-v2.12.0/report.json --require-matrix \
   --output dist/rebuilt
-cmp dist/transport-v2.12.0/report.json dist/rebuilt/report.json
+uv run python tests/transport_bench/analyze.py \
+  --from-report dist/rebuilt/report.json --require-matrix \
+  --output dist/verified
+cmp dist/rebuilt/report.json dist/verified/report.json
 ```
 
-The default build uses system fonts. The delivered page also embeds Public Sans under the included OFL. To bundle a local font, use `--font DIRECTORY` with a self-contained `font.css` and its `OFL.txt`. Only use trusted local styles and licenses.
+Rebuilding a historical export adds stages that can be recovered from recorded timestamps. Missing boundaries stay empty. The default build uses system fonts. The delivered page also embeds Public Sans under the included OFL. To bundle a local font, use `--font DIRECTORY` with a self-contained `font.css` and its `OFL.txt`. Only use trusted local styles and licenses.
+
+## Request timing
+
+The benchmark follows [Magpie's distinction between first content and first text](https://github.com/yetone/magpie/blob/af228b07bf8f6ae08b4e48db91bbdce8d60a2a7d/internal/gateway/ttft.go#L537-L558). It also measures delivery to AstrBot and HTTP teardown. The probes run only in the benchmark process. Every clock below is monotonic and relative to one request, in milliseconds.
+
+| Clock | Observation |
+| --- | --- |
+| `sent_ms`, `created_ms` | Request body handed to the transport, then decoded `response.created`. Neither measures server queue time directly. |
+| `first_item_ms`, `first_reasoning_item_ms` | First output item and first reasoning item. An empty message or reasoning item alone does not count as content. |
+| `first_content_ms` | First nonblank text, refusal, reasoning, argument or custom tool input delta, or the start of a function or custom tool call. |
+| `first_reasoning_ms`, `first_tool_ms` | First nonblank reasoning delta and first function or custom tool declaration. No reasoning text or arguments are stored. |
+| `first_text_ms`, `first_args_ms`, `useful_ms` | First nonblank text and function argument deltas at decode. The earlier of these two retains the historical definition of useful output. |
+| `provider_text_ms`, `provider_args_ms`, `provider_ms` | First nonblank text delivered by the Provider, first argument callback and the earlier of the two. These measure callback delivery, before any UI rendering. |
+| `terminal_network_ms`, `terminal_ms` | Last user-space read associated with the terminal event, then terminal decode. The same read can contain many earlier deltas. |
+| `drain_start_ms`, `http_eof_ms`, `drain_end_ms`, `elapsed_ms` | Start of the SDK drain, normal exhaustion of HTTPX's raw iterator, end of drain including SDK cleanup and end of the request. An expired drain may have no EOF. Skipped drains and WebSockets have no drain duration. |
+
+For single sends with ordered boundaries, sum `sent_ms`, `sent_to_created_ms`, `created_to_item_ms`, `item_to_provider_ms`, `provider_to_terminal_ms` and `terminal_tail_ms` to reconstruct total time, within rounding. The final interval can be split into `terminal_to_drain_ms`, `drain_ms` and `drain_to_exit_ms`. Never add a subinterval to its parent. A read gap includes network, proxy and local scheduling delay. HTTP/2 shared reads cannot establish per-stream arrival times. [stages.py](stages.py) skips unobserved, reversed or cross-attempt intervals.
+
+Since v2.12.2, B, C and L use the same POST, framing and bounded EOF drain as H with the SDK's typed event union. B versus H isolates event construction on HTTP/1.1. C also changes the protocol and L uses the original connection pool settings. A remains pinned to the original implementation. Older typed controls may stop at `[DONE]` before HTTP EOF. Keep them separate from new decoder comparisons.
 
 ## Local experiments
 
