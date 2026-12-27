@@ -7,13 +7,15 @@ import sys
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests" / "transport_bench"), str(ROOT)]
 
+import httpcore
 import httpx
 from aiohttp import web
+from httpcore._backends.auto import AutoBackend
 from metrics import Trace, clock, current, instrument
 from openai import AsyncOpenAI
 from openai.types.responses import ResponseTextDeltaEvent
@@ -89,6 +91,10 @@ class TransportBenchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["reused"] for r in rows], [False, True, False, True])
         for row in rows:
             self.assertEqual(row["sse_control_version"], 2)
+            self.assertEqual((row["sends"], row["dispatches"]), (1, 1))
+            self.assertEqual("connect_ms" in row, not row["reused"])
+            self.assertNotIn("tls_ms", row)
+            self.assertNotIn("proxy_connect_ms", row)
             times = [
                 row[k + "_ms"]
                 for k in (
@@ -155,6 +161,160 @@ class TransportBenchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("first_content_ms", trace.row)
                 self.assertNotIn("first_text_ms", trace.row)
                 self.assertNotIn("useful_ms", trace.row)
+
+
+class ProxyTimingTests(unittest.IsolatedAsyncioTestCase):
+    """Drive the installed HTTPX/httpcore stack on a synthetic wire."""
+
+    async def send(self, proxy, failure=None, *, trace=None):
+        trace = trace or Trace("chat", clock())
+        writes = []
+
+        class Wire(httpcore.AsyncMockStream):
+            async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+                phase = (
+                    "proxy_tls"
+                    if proxy and proxy.startswith("https:") and not writes
+                    else "tls"
+                )
+                if failure == phase:
+                    raise httpcore.ConnectTimeout("sensitive-error")
+                return self
+
+            async def write(self, buffer, timeout=None):
+                if buffer.startswith((b"CONNECT ", b"POST ")):
+                    writes.append(buffer.split(b" ", 1)[0])
+                if failure == "send_headers" and buffer.startswith(b"POST "):
+                    raise httpcore.WriteTimeout("sensitive-error")
+                if failure == "send_body" and buffer == b"{}":
+                    raise httpcore.WriteTimeout("sensitive-error")
+
+        responses = []
+        if proxy:
+            status = b"407 Denied" if failure == "proxy_connect" else b"200 OK"
+            responses.append(b"HTTP/1.1 " + status + b"\r\n\r\n")
+        if failure != "headers":
+            responses.append(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+        wire = Wire(responses)
+        with ExitStack() as stack:
+            instrument(stack)
+            stack.callback(current.reset, current.set(trace))
+            stack.enter_context(
+                patch.object(
+                    AutoBackend,
+                    "connect_tcp",
+                    return_value=wire,
+                    side_effect=httpcore.ConnectTimeout("sensitive-error")
+                    if failure == "connect"
+                    else None,
+                )
+            )
+            async with httpx.AsyncClient(proxy=proxy, trust_env=False) as client:
+                try:
+                    await client.post("https://origin.invalid/responses", content=b"{}")
+                except httpx.TransportError:
+                    self.assertIsNotNone(failure)
+                else:
+                    self.assertIsNone(failure)
+                    trace.row["success"] = True
+        return trace, writes
+
+    async def test_connect_and_outer_tls_never_count_as_origin_post(self):
+        for scheme in ("http", "https"):
+            for stage in ("tls", "proxy_connect", None):
+                with self.subTest(scheme=scheme, stage=stage):
+                    trace, writes = await self.send(
+                        scheme + "://proxy.invalid:8899", stage
+                    )
+                    row = trace.finish()
+                    self.assertEqual(
+                        writes, [b"CONNECT"] if stage else [b"CONNECT", b"POST"]
+                    )
+                    self.assertEqual(row["dispatches"], 1)
+                    self.assertEqual(row["sends"], int(not stage))
+                    self.assertFalse(row["interrupted"])
+                    self.assertIn("proxy_connect_ms", row)
+                    self.assertEqual(
+                        row["proxy_status"], 407 if stage == "proxy_connect" else 200
+                    )
+                    self.assertEqual("proxy_tls_ms" in row, scheme == "https")
+                    for field in (
+                        "send_headers_ms",
+                        "send_start_ms",
+                        "sent_ms",
+                        "headers_ms",
+                        "tls_ms",
+                        "status",
+                        "reused",
+                    ):
+                        self.assertEqual(field in row, stage is None, field)
+                    if stage:
+                        self.assertEqual(row["failed_phase"], stage)
+                        self.assertEqual(row["network_reads"], [])
+                    else:
+                        self.assertLessEqual(row["tls_end_ms"], row["send_headers_ms"])
+                        self.assertLessEqual(row["sent_ms"], row["headers_ms"])
+                    self.assertNotIn("invalid", json.dumps(row))
+                    self.assertNotIn("sensitive", json.dumps(row))
+
+    async def test_http_failure_boundaries_and_direct_tls(self):
+        for stage in (
+            "connect",
+            "proxy_tls",
+            "tls",
+            "send_headers",
+            "send_body",
+            "headers",
+            None,
+        ):
+            with self.subTest(stage=stage):
+                proxy = "https://proxy.invalid" if stage == "proxy_tls" else None
+                trace, _ = await self.send(proxy, stage)
+                row = trace.finish()
+                self.assertEqual("sent_ms" in row, stage in ("headers", None))
+                self.assertEqual(row["interrupted"], stage == "headers")
+                self.assertEqual(
+                    "tls_ms" in row, stage not in ("connect", "tls", "proxy_tls")
+                )
+                self.assertNotIn("proxy_connect_ms", row)
+                self.assertEqual(row.get("failed_phase"), stage)
+                if stage in ("tls", "proxy_tls"):
+                    self.assertIn("failed_" + stage + "_ms", row)
+                    self.assertNotIn("tls_end_ms", row)
+
+    async def test_proxy_and_origin_on_the_same_host_keep_separate_tls_timings(self):
+        for stage in ("proxy_tls", "tls", None):
+            with self.subTest(stage=stage):
+                trace, _ = await self.send("https://origin.invalid:8899", stage)
+                row = trace.finish()
+                self.assertEqual(row.get("failed_phase"), stage)
+                self.assertEqual("proxy_tls_ms" in row, stage != "proxy_tls")
+                self.assertEqual("tls_ms" in row, stage is None)
+                self.assertEqual("sent_ms" in row, stage is None)
+
+    async def test_retry_cannot_borrow_a_prior_attempts_timestamps(self):
+        first, _ = await self.send(None, "headers")
+        trace, _ = await self.send("http://proxy.invalid", "tls", trace=first)
+        row = trace.finish()
+        self.assertEqual((row["dispatches"], row["sends"], row["retries"]), (2, 1, 1))
+        self.assertEqual(
+            [a["failed_phase"] for a in row["http_attempts"]], ["headers", "tls"]
+        )
+        self.assertIn("sent_ms", row["http_attempts"][0])
+        self.assertNotIn("sent_ms", row)
+        self.assertNotIn("tls_ms", row)
+        self.assertFalse(row["interrupted"])
+
+    async def test_retry_after_failed_connect_skips_cross_attempt_stages(self):
+        trace, _ = await self.send("https://proxy.invalid", "tls")
+        trace, _ = await self.send(None, trace=trace)
+        trace.row["created_ms"] = trace.now()
+        row = trace.finish()
+        self.assertEqual((row["dispatches"], row["sends"], row["retries"]), (2, 1, 1))
+        self.assertNotIn("failed_phase", row)
+        self.assertNotIn("proxy_connect_ms", row)
+        self.assertNotIn("sent_to_created_ms", row)
+        self.assertEqual(row["http_attempts"][0]["failed_phase"], "tls")
 
 
 if __name__ == "__main__":

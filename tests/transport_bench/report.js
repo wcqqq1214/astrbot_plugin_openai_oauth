@@ -40,8 +40,11 @@ const axes = {
   drain_to_exit_ms:["读尾后收尾","SDK 读尾结束至请求结束。","request"],
   request_elapsed_ms:["单请求完成","单个子请求从开始到结束，包含终态处理和关闭。","request"],
   after_send_ms:["写入后等待有效输出","从请求体写入完成到解码出首个正文或工具参数，含上游处理和往返。","request"],
-  tcp_ms:["本地代理 TCP","与本机代理建立 TCP 连接的时间，远端连接耗时不可见。","request"],
-  tls_duration_ms:["TLS 建连","HTTP 取 httpcore 的启动 TLS 区间，WS 取 asyncio 的 TLS 握手区间。两处计时边界略有差异。","request"],
+  tcp_ms:["TCP 连接","事件循环观测的 socket 连接耗时。有代理时只覆盖到代理的一段。","request"],
+  connect_ms:["HTTP 建连","httpcore 建立 TCP 连接的耗时，可能包含 DNS 与调度时间。","request"],
+  proxy_tls_ms:["代理 TLS","仅计算到 HTTPS 代理的外层握手。","request"],
+  proxy_connect_ms:["代理 CONNECT","从 CONNECT 发起到代理返回响应头，包括被拒绝的尝试。","request"],
+  tls_duration_ms:["目标 TLS","新版 HTTP 探针只计目标站成功完成的 TLS 握手。WS 取 asyncio 的握手区间。","request"],
   ws_upgrade_ms:["WebSocket 升级","本轮内 TLS 握手结束到 WS 连接可用，不含轮前预热。","request"],
   pool_wait_ms:["HTTP 等待连接","单次请求在 httpcore 等待分配连接的时间。","request"],
   pool_lookup_ms:["WS 查找连接","查找可用空闲连接耗时，繁忙连接不进入候选。","request"],
@@ -66,7 +69,7 @@ const axes = {
   max_read_gap_ms:["最大读取间隔","从写完请求开始，用户态解密读取之间的最大间隔，包含第一次等待。排除无法归属的 HTTP/2 共享读取。","request"],
   burst_ms:["有效输出跨度","最后一个有效增量与第一个之间的时间差，单增量为 0。","request"],
   effective_silence_ms:["最长有效输出等待","首尾等待与有效正文或参数之间的最大间隔。空白增量不计入，无法判断的记录留空。","request"],
-  body_bytes:["上传字节","实际应用层请求体大小，压缩实验在逐轮记录中另列编码后的大小。","bytes"],
+  body_bytes:["请求体字节","构造的应用层请求体大小。写入失败时也可能存在。压缩实验另列编码后的大小。","bytes"],
   encoded_bytes:["编码后上传字节","压缩对照专用。HTTP 取编码后的请求正文，WS 取带掩码的帧，均不含 TLS 开销。","request","bytes"],
   input_tokens:["输入 token","所有请求输入 token 之和，包含缓存。","token"],
   cached_tokens:["缓存 token","上游 usage 报告复用的输入 token，零值不能证明缓存初始状态。","token"],
@@ -496,7 +499,16 @@ function details(t,source) {
     html+=`<div class="segment-heading"><h3>${kind[r.part]||r.part} · ${r.protocol||"—"}</h3>
       <small>${r.reused?"复用连接":r.reused===false?"新建连接":"连接状态未知"} · ${r.incremental?"增量输入":"完整输入"} · ${r.success?"完成":"失败"}</small></div>`;
     html+=`<p class="note">相对本请求起点。整轮内偏移 ${fine(r.offset_ms)}。${r.error?"错误类别 "+r.error:""}</p>`;
-    html+=timeline([["TLS 完成",r.tls_end_ms],["WS 握手完成",r.ws_ready_ms],["请求发送完成",r.sent_ms],
+    if(r.http_attempts?.length){
+      const phaseNames={connect:"TCP 连接",proxy_tls:"代理 TLS",proxy_connect:"代理 CONNECT",tls:"目标 TLS",send_headers:"POST 请求头写入",send_body:"POST 请求体写入",headers:"POST 响应头读取"};
+      const attempts=r.http_attempts.map((a,i)=>{
+        const outcome=a.failed_phase?(phaseNames[a.failed_phase]||"未知阶段")+"失败":a.sent_ms!=null?"写入完成":"未观测到写入完成";
+        const code=a.proxy_status==null?"":"，代理状态码 "+number(a.proxy_status);
+        return "第 "+(i+1)+" 次尝试，"+outcome+code;
+      });
+      html+="<p class=\"note\">"+attempts.join("。")+"。下方连接和写入时间取最后一次 HTTP 尝试。</p>";
+    }
+    html+=timeline([["代理 TLS 完成",r.proxy_tls_end_ms],["代理 CONNECT 开始",r.proxy_connect_start_ms],["目标 TLS 开始",r.tls_start_ms],["目标 TLS 完成",r.tls_end_ms],["WS 握手完成",r.ws_ready_ms],["请求发送完成",r.sent_ms],
       ["HTTP 响应头",r.headers_ms],["WS 首帧",r.first_frame_ms],["首个事件",r.first_event_ms],["响应创建",r.created_ms],
       ["首个输出项",r.first_item_ms],["首个推理项",r.first_reasoning_item_ms],["首个推理增量",r.first_reasoning_ms],
       ["首次工具声明",r.first_tool_ms],["首个内容信号",r.first_content_ms],["有效数据到达",r.useful_network_ms,true],
@@ -504,8 +516,8 @@ function details(t,source) {
       ["参数首次回调",r.provider_args_ms,true],["参数收齐",r.args_done_ms],
       ["最后有效输出",r.last_useful_ms],["终态数据读取",r.terminal_network_ms],["上游终态",r.terminal_ms],
       ["开始读尾",r.drain_start_ms],["HTTP 正常读完",r.http_eof_ms],["读尾结束",r.drain_end_ms],["请求结束",r.elapsed_ms]]);
-    html+=metrics([["代理 TCP",fine(r.tcp_ms)],["TLS 建连",fine(r.tls_duration_ms)],["WS 升级",fine(r.ws_upgrade_ms)],
-      ["HTTP 等待 / WS 查找",fine(r.pool_wait_ms??r.pool_lookup_ms)],["上传负载",number(r.body_bytes)+" B"],["写入时间",fine(r.send_ms)],
+    html+=metrics([["TCP 连接",fine(r.tcp_ms)],["代理 TLS",fine(r.proxy_tls_ms)],["代理 CONNECT",fine(r.proxy_connect_ms)],["目标 TLS",fine(r.tls_duration_ms)],["WS 升级",fine(r.ws_upgrade_ms)],
+      ["HTTP 等待 / WS 查找",fine(r.pool_wait_ms??r.pool_lookup_ms)],["请求体大小",number(r.body_bytes)+" B"],["写入时间",fine(r.send_ms)],
       ["读取到解码",fine(r.network_to_decode_ms)],["解码到回调",fine(r.decode_to_provider_ms)],["回调到 UI",fine(r.provider_to_ui_ms)],
       ["写完到响应创建",fine(r.sent_to_created_ms)],["创建到首项",fine(r.created_to_item_ms)],["首项到首次回调",fine(r.item_to_provider_ms)],
       ["回调到终态",fine(r.provider_to_terminal_ms)],["终态到结束",fine(r.terminal_tail_ms)],["其中 HTTP 读尾",fine(r.drain_ms)],

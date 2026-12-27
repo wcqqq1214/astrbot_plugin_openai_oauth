@@ -23,7 +23,7 @@ INTERVALS = {
 def add_stages(row):
     for field in INTERVALS:
         row.pop(field, None)
-    if row.get("sends") != 1:
+    if row.get("sends") != 1 or row.get("dispatches", 1) != 1:
         return
     # Old exports have item events but no item type or delta payload.
     if "first_item_ms" not in row:

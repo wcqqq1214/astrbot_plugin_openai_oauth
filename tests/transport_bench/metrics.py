@@ -20,6 +20,7 @@ import aiohttp
 import httpx
 import psutil
 from httpcore._async.connection_pool import AsyncPoolRequest
+from httpcore._async.http_proxy import AsyncTunnelHTTPConnection
 from httpcore._backends.anyio import AnyIOStream
 from openai import AsyncStream
 from sdk_control import SSE_CONTROL_VERSION
@@ -119,6 +120,7 @@ class Trace:
             "offset_ms": round((self.start - zero) * 1000, 3),
             "events": [],
             "success": False,
+            "dispatches": 0,
             "sends": 0,
             "fallbacks": 0,
         }
@@ -130,6 +132,8 @@ class Trace:
         self.sentences = False
         self.meaningful = []
         self._started = {}
+        self._http = {}
+        self._tunnel = False
         self._raw = 0
         self.wire_ms = None
         self.protocol = None
@@ -162,9 +166,26 @@ class Trace:
     def request(self, content, protocol, logical=None):
         row = self.row
         row["protocol"] = protocol
+        row["dispatches"] += 1
         if protocol == "HTTP":
             row["sse_control_version"] = SSE_CONTROL_VERSION
-        row["sends"] += 1
+            for key in self._http:
+                row.pop(key, None)
+            for key in (
+                "tls_handshake_ms",
+                "tls_end_ms",
+                "reused",
+                "sent_ms",
+                "send_start_ms",
+                "send_ms",
+            ):
+                row.pop(key, None)
+            self._started.clear()
+            self._http = {}
+            row.setdefault("http_attempts", []).append(self._http)
+            self._tunnel = False
+            self.http_response = None
+            self.wire_ms = None
         row["body_bytes"] = len(content)
         sent = json.loads(content)
         row["incremental"] = bool(sent.get("previous_response_id"))
@@ -354,34 +375,88 @@ class Trace:
         )
         if "useful_ms" in row:
             row["burst_ms"] = round(row["last_useful_ms"] - row["useful_ms"], 3)
-        row["retries"] = max(0, row["sends"] - 1)
+        row["retries"] = max(0, row["dispatches"] - 1)
         row["interrupted"] = bool(
-            row["sends"] and (not row["success"]) and not row.get("terminal")
+            "sent_ms" in row and (not row["success"]) and not row.get("terminal")
         )
         add_stages(row)
         return row
 
+    def _http_fields(self, **values):
+        # Keep only the latest attempt in the flat report. Preserve each
+        # attempt separately, including failures before the POST was written.
+        self._http.update(values)
+        self.row.update(values)
+
+    def _begin_http_phase(self, phase, kind, info, now):
+        if kind == "connect_tcp":
+            stage = "connect"
+        elif kind == "start_tls":
+            # With an HTTPS proxy the outer TLS belongs to the connection.
+            # httpcore reports the post-CONNECT handshake as http_proxy.start_tls.
+            outer = self._tunnel and phase == "connection.start_tls"
+            stage = "proxy_tls" if outer else "tls"
+        elif kind in (
+            "send_request_headers",
+            "send_request_body",
+            "receive_response_headers",
+        ):
+            method = get(info.get("request"), "method")
+            if method == b"CONNECT":
+                stage = "proxy_connect"
+            elif method == b"POST":
+                stage = {
+                    "send_request_headers": "send_headers",
+                    "send_request_body": "send_body",
+                    "receive_response_headers": "headers",
+                }[kind]
+            else:
+                return
+        else:
+            return
+        self._started[phase] = (stage, now)
+        if stage in ("connect", "tls", "proxy_tls"):
+            self._http_fields(**{stage + "_start_ms": now})
+        elif kind == "send_request_headers":
+            if stage == "proxy_connect":
+                self._http_fields(proxy_connect_start_ms=now)
+            else:
+                self._http_fields(send_headers_ms=now)
+        elif stage == "send_body":
+            self._http_fields(send_start_ms=now)
+
     async def httpcore(self, name, info):
         phase, status = name.rsplit(".", 1)
+        kind = phase.rsplit(".", 1)[-1]
         now = self.now()
         if status == "started":
-            self._started[phase] = now
-            if phase.endswith("connect_tcp"):
-                self.row["connect_start_ms"] = now
-            elif phase.endswith("send_request_body"):
-                self.row["send_start_ms"] = now
-            elif phase.endswith("send_request_headers"):
-                self.row["send_headers_ms"] = now
-        if status == "complete" and phase in self._started:
-            if phase.endswith("send_request_body"):
-                self.row["send_ms"] = round(now - self._started[phase], 3)
-                self.row["sent_ms"] = now
-            elif phase.endswith("receive_response_headers"):
-                self.row["headers_ms"] = now
-            elif phase.endswith("connect_tcp"):
-                self.row["connect_ms"] = round(now - self._started[phase], 3)
-            elif phase.endswith("start_tls"):
-                self.row["tls_ms"] = round(now - self._started[phase], 3)
+            self._begin_http_phase(phase, kind, info, now)
+            return
+        if phase not in self._started:
+            return
+        stage, start = self._started.pop(phase)
+        if stage == "proxy_connect":
+            start = self._http.get("proxy_connect_start_ms", start)
+        duration = round(now - start, 3)
+        if status == "failed":
+            self._http_fields(
+                failed_phase=stage, **{"failed_" + stage + "_ms": duration}
+            )
+        elif status == "complete":
+            if stage == "proxy_connect" and kind == "receive_response_headers":
+                code = info["return_value"][1]
+                self._http_fields(proxy_connect_ms=duration, proxy_status=code)
+                if not 200 <= code < 300:
+                    self._http_fields(failed_phase=stage)
+            elif stage in ("tls", "proxy_tls"):
+                self._http_fields(**{stage + "_ms": duration, stage + "_end_ms": now})
+            elif stage == "connect":
+                self._http_fields(connect_ms=duration)
+            elif stage == "send_body":
+                self.row["sends"] += 1
+                self._http_fields(send_ms=duration, sent_ms=now)
+            elif stage == "headers":
+                self._http_fields(headers_ms=now)
 
 
 def instrument(stack: ExitStack):
@@ -424,10 +499,15 @@ def instrument(stack: ExitStack):
     @wrapper(asyncio.sslproto.SSLProtocol, "_on_handshake_complete")
     def tls_end(original, self, *args, **kwargs):
         t0 = getattr(self, "bench_time", None)
-        if t0 and t0[0]:
+        self.bench_time = None
+        if (
+            t0
+            and t0[0]
+            and not (args[0] if args else kwargs.get("handshake_exc"))
+            and t0[0].row.get("protocol") not in ("HTTP", "HTTP/1.1", "HTTP/2")
+        ):
             t0[0].row["tls_handshake_ms"] = round((clock() - t0[1]) * 1000, 3)
             t0[0].row["tls_end_ms"] = t0[0].now()
-            self.bench_time = None
         return original(self, *args, **kwargs)
 
     @wrapper(AnyIOStream, "read")
@@ -445,21 +525,28 @@ def instrument(stack: ExitStack):
             trace.network(data, websocket=True)
         return original(self, data)
 
+    @wrapper(AsyncTunnelHTTPConnection, "handle_async_request")
+    async def tunnel(original, self, request, *args, **kwargs):
+        trace = current.get()
+        if trace and request.extensions.get("trace") == trace.httpcore:
+            trace._tunnel = True
+        return await original(self, request, *args, **kwargs)
+
     @wrapper(httpx.AsyncClient, "send")
     async def http(original, self, request, *args, **kwargs):
         trace = current.get()
         if trace and request.url.path.endswith("/responses"):
-            trace.first("http_dispatch_ms")
             trace.request(request.content, "HTTP")
+            trace._http_fields(http_dispatch_ms=trace.now())
             request.extensions["trace"] = trace.httpcore
             response = await original(self, request, *args, **kwargs)
             trace.http_response = response
-            trace.row.update(
-                protocol=response.http_version,
-                status=response.status_code,
-                reused="connect_ms" not in trace.row,
+            trace.row["protocol"] = response.http_version
+            trace._http_fields(
+                status=response.status_code, httpx_headers_ms=trace.now()
             )
-            trace.first("httpx_headers_ms")
+            if "send_headers_ms" in trace._http:
+                trace._http_fields(reused="connect_start_ms" not in trace._http)
             trace.opened(response.headers)
             return response
         return await original(self, request, *args, **kwargs)
@@ -558,6 +645,7 @@ def instrument(stack: ExitStack):
             trace.row["send_start_ms"] = trace.now()
         result = await original(self, data, *args, **kwargs)
         if trace:
+            trace.row["sends"] += 1
             trace.row["sent_ms"] = trace.now()
             trace.row["send_ms"] = round(
                 trace.row["sent_ms"] - trace.row["send_start_ms"], 3

@@ -171,6 +171,9 @@ class ReportTests(unittest.TestCase):
     def test_omit_cross_attempt_missing_or_reversed_stage_boundaries(self):
         for r in (
             self.request(sends=2, retries=1, sent_ms=1, created_ms=2, first_item_ms=5),
+            self.request(
+                dispatches=2, retries=1, sent_ms=1, created_ms=2, first_item_ms=5
+            ),
             self.request(sent_ms=10, created_ms=8, first_item_ms=5),
             self.request(sent_ms=1, first_item_ms=12),
         ):
@@ -194,6 +197,29 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(pair["full_match"])
         self.assertEqual(pair["total_tokens"], 21)
         self.assertEqual(pair["elapsed_ms"], 85)
+
+    def test_http_attempts_export_failure_separately_without_payloads(self):
+        attempts = [
+            {
+                "failed_phase": "proxy_tls",
+                "failed_proxy_tls_ms": 23.4,
+                "error": "sensitive",
+            },
+            {"proxy_status": 200, "proxy_connect_ms": 8.2, "tls_ms": 7, "sent_ms": 22},
+        ]
+        r = self.a.clean(self.request(dispatches=2, retries=1, http_attempts=attempts))
+        t = self.row("H", r)
+        self.assertNotIn("http_attempts", self.a.request(t, r))
+        rows = list(self.a.http_attempts([t]))
+        self.assertEqual([i["attempt"] for i in rows], [1, 2])
+        self.assertEqual([i["request"] for i in rows], [1, 1])
+        self.assertNotIn("sent_ms", rows[0])
+        self.assertEqual(rows[0]["error"], "request_error")
+        self.assertEqual(rows[1]["proxy_status"], 200)
+        with self.assertRaises(ValueError):
+            self.a.clean(
+                {"http_attempts": [{"failed_phase": "https://private.invalid"}]}
+            )
 
     def test_offline_export_rebuilds_from_redacted_rows(self):
         row = self.row("B")

@@ -79,6 +79,9 @@ class Account:
     def __init__(self, reserve_percent=15):
         from src.credential_store import CredentialSnapshot
         from src.local_codex import LocalCodexStore
+        from src.transport_pool import TransportPool
+
+        self.http_transports = TransportPool()
 
         self.store = LocalCodexStore()
         login = self.store.read()
@@ -117,6 +120,9 @@ class Account:
         ):
             raise Guard("login_changed_or_expired")
         return self.snap
+
+    def read_snapshot(self, source):
+        return self.ensure_inference_available(source)
 
     async def get_snapshot(self, source, **kwargs):
         if kwargs.get("force_refresh"):
@@ -329,7 +335,7 @@ async def request(provider, session, work, zero):
             row["model_ack"] != provider.get_model() or not row["high_ack"]
         ):
             raise Guard("model_or_effort_changed")
-        if row["sends"] and not (row.get("high") and row.get("store_false")):
+        if row["dispatches"] and not (row.get("high") and row.get("store_false")):
             raise Guard("invalid_request_settings")
     except Guard:
         raise

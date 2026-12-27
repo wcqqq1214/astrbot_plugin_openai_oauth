@@ -184,6 +184,7 @@ def clean(value, key=""):
         "request_hash": "[a-f0-9]{64}",
         "model": r"gpt-6\.[23]-(sol|astra)",
         "model_ack": r"gpt-6\.[23]-(sol|astra)|other",
+        "failed_phase": "connect|proxy_tls|proxy_connect|tls|send_headers|send_body|headers",
         "protocol": r"HTTP(/1\.1|/2)?|WS",
         "part": "chat|essay|long|lookup|followup|leg[1-3]|left|right|drawing|detail|card_tool|lead|handshake|first|next|idle|image|prepare|generate",
         "fixture": "simple|daily|air|lift|curve|roll|motion|orbit",
@@ -291,7 +292,7 @@ def check_observations(rows):
         for t in rows
         if t["arm"] in ("B", "C", "L")
         for r in t["requests"]
-        if r.get("sends")
+        if r.get("dispatches", r.get("sends"))
     )
     for t in rows:
         arm = t["arm"]
@@ -399,6 +400,7 @@ def turn(t):
                 "retries",
                 "fallbacks",
                 "sends",
+                "dispatches",
             )
         },
         **ui,
@@ -450,7 +452,8 @@ def request(t, r):
         **{
             k: v
             for k, v in r.items()
-            if k not in ("events", "network_reads", "counts", "server_ms")
+            if k
+            not in ("events", "network_reads", "counts", "server_ms", "http_attempts")
         },
     }
     row.update({"count_" + k: v for k, v in r.get("counts", {}).items()})
@@ -828,6 +831,19 @@ def write_csv(path, items):
         writer.writerows(items)
 
 
+def http_attempts(rows):
+    for turn in rows:
+        for index, request in enumerate(turn["requests"], 1):
+            for number, attempt in enumerate(request.get("http_attempts", ()), 1):
+                yield {
+                    **attempt,
+                    **ids(turn),
+                    "part": request["part"],
+                    "request": index,
+                    "attempt": number,
+                }
+
+
 def write_streams(folder, rows):
     for prop, file, extra in (
         ("events", "events", ["decoded_ms", "kind", "source_index"]),
@@ -879,6 +895,7 @@ def package(rows, folder, local, font=None):
     write_csv(folder / "turns.csv", turns)
     write_csv(folder / "requests.csv", requests)
     write_csv(folder / "handshakes.csv", sockets)
+    write_csv(folder / "http_attempts.csv", http_attempts(rows))
     write_csv(
         folder / "summary.csv",
         itertools.chain(
