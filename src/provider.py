@@ -752,19 +752,24 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                     and reader.cancelling() > pending
                 ):
                     raise asyncio.CancelledError from None
-                if isinstance(exc, httpx.CloseError) and isinstance(
-                    exc.__context__, asyncio.CancelledError
-                ):
-                    raise exc.__context__ from None
+                # HTTPX marks the response closed before awaiting the transport.
+                # Its aclose() may surface an OS or transport error directly.
+                masked = (
+                    exc.__context__
+                    if isinstance(exc, (httpx.TransportError, OSError))
+                    and isinstance(stream, AsyncStream)
+                    and stream.response.is_closed
+                    else None
+                )
+                if isinstance(masked, asyncio.CancelledError):
+                    raise masked from None
                 if isinstance(stream, _CodexSSEStream) and (
                     event := stream.hosted_error_event()
                 ):
                     mark_exposed()
                     raise self._stream_failure(event, event["response"]) from None
-                if isinstance(exc, httpx.CloseError) and isinstance(
-                    exc.__context__, APIError
-                ):
-                    raise exc.__context__ from None
+                if isinstance(masked, APIError):
+                    raise masked from None
                 raise
             finally:
                 await _finish_sse(stream, completed=completed)

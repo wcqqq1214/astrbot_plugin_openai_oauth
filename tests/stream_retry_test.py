@@ -145,7 +145,7 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         tools=None,
         service_tier=None,
         custom_extra_body=None,
-        fail_close=False,
+        close_error=None,
     ):
         requests = []
         self.headers = []
@@ -166,8 +166,8 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                     yield f"data: {json.dumps(event)}\n\n".encode()
 
             async def aclose(self):
-                if fail_close:
-                    raise httpx.CloseError("fixture")
+                if close_error:
+                    raise close_error("fixture")
 
         def handle(request):
             self.assertTrue(all(response.is_closed for response in responses))
@@ -399,17 +399,17 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                 "output": [{"type": "web_search_call", "status": "completed"}]
             },
         }
-        for fail_close in (False, True):
-            with self.subTest(fail_close=fail_close):
+        for close_error in (None, httpx.CloseError, OSError, httpx.ReadError):
+            with self.subTest(close_error=close_error):
                 requests, result, error, delays = await self.run_stream(
-                    [[event], SUCCESS], limit=2, fail_close=fail_close
+                    [[event], SUCCESS], limit=2, close_error=close_error
                 )
                 self.assertIsInstance(error, provider_module.StreamInterrupted)
                 self.assertEqual((len(requests), result, delays), (1, [], []))
 
     async def test_sdk_close_error_cannot_turn_cancel_into_retry(self):
         requests, result, error, delays = await self.run_stream(
-            [[asyncio.CancelledError()], SUCCESS], limit=2, fail_close=True
+            [[asyncio.CancelledError()], SUCCESS], limit=2, close_error=httpx.CloseError
         )
         self.assertIsInstance(error, asyncio.CancelledError)
         self.assertEqual((len(requests), result, delays), (1, [], []))
@@ -417,7 +417,7 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_before_first_frame_even_if_sdk_close_fails(self):
         reading = asyncio.Event()
         task = asyncio.create_task(
-            self.run_stream([[reading], SUCCESS], limit=2, fail_close=True)
+            self.run_stream([[reading], SUCCESS], limit=2, close_error=httpx.CloseError)
         )
         async with asyncio.timeout(3):
             await reading.wait()
@@ -428,12 +428,19 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_sdk_close_error_preserves_nonretryable_rejection(self):
         event = {"type": "error", "error": {"code": "invalid_request_error"}}
-        requests, result, error, delays = await self.run_stream(
-            [[event], SUCCESS], limit=2, fail_close=True
-        )
-        self.assertIsInstance(error, APIError)
-        self.assertEqual(error.body, event["error"])
-        self.assertEqual((len(requests), result, delays), (1, [], []))
+        for close_error in (
+            httpx.CloseError,
+            httpx.ReadError,
+            OSError,
+            ConnectionResetError,
+        ):
+            with self.subTest(close_error=close_error):
+                requests, result, error, delays = await self.run_stream(
+                    [[event], SUCCESS], limit=2, close_error=close_error
+                )
+                self.assertIsInstance(error, APIError)
+                self.assertEqual(error.body, event["error"])
+                self.assertEqual((len(requests), result, delays), (1, [], []))
 
     async def test_close_error_does_not_replace_completion_or_cancellation(self):
         close = AsyncStream.close
@@ -467,20 +474,32 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_peer_close_failure_cannot_mask_cancel_during_close(self):
         await self._check_tail_cleanup(cancel=True, fail_close=True, peer_close=True)
 
-    async def _check_tail_cleanup(self, *, cancel, fail_close, peer_close=False):
+    async def test_cancel_different_reader_before_terminal_even_if_close_fails(self):
+        for error in (OSError, httpx.ReadError, httpx.CloseError):
+            with self.subTest(error=error):
+                await self._check_tail_cleanup(
+                    cancel=True, fail_close=True, during_read=error
+                )
+
+    async def _check_tail_cleanup(
+        self, *, cancel, fail_close, peer_close=False, during_read=None
+    ):
         draining = asyncio.Event()
         closed = asyncio.Event()
 
         class StuckTail(httpx.AsyncByteStream):
             async def __aiter__(self):
-                for event in SUCCESS:
+                for event in SUCCESS[:1] if during_read else SUCCESS:
                     yield f"data: {json.dumps(event)}\n\n".encode()
-                yield b"data: [DONE]\n\n"
+                if not during_read:
+                    yield b"data: [DONE]\n\n"
                 draining.set()
                 await asyncio.Event().wait()
 
             async def aclose(self):
                 closed.set()
+                if during_read:
+                    raise during_read("fixture")
                 if peer_close:
                     draining.set()
                     try:
