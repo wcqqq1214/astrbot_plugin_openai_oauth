@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 from src import credential_store as store
 from src import local_codex as local
 from src.provider_routing import RequestBudget, RoutingBudgetError
-from src.transport_pool import TransportPool
+from src.transport_pool import TransportPool, TransportRetired
 
 
 class Config(dict):
@@ -379,6 +379,186 @@ class RoutingTests(unittest.TestCase):
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_wire_has_private_clients_and_survives_one_owner(self):
+        pool = TransportPool()
+        wire = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        clients = []
+
+        def borrow(resource):
+            self.assertIs(resource, wire)
+            item = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+            clients.append(item)
+            return item
+
+        def lease(owner):
+            return pool.lease(
+                "s", ("one", ""), lambda: wire, owner=owner, borrow=borrow
+            )
+
+        async with lease("a") as first, lease("b") as second:
+            self.assertIsNot(first, second)
+            await pool.release("a")
+            first.aclose.assert_not_awaited()
+            wire.aclose.assert_not_awaited()
+        first.aclose.assert_awaited_once()
+        async with lease("b") as same:
+            self.assertIs(same, second)
+            await pool.release("b")
+            await pool.release("b")
+            wire.aclose.assert_not_awaited()
+            second.aclose.assert_not_awaited()
+        self.assertEqual(len(clients), 2)
+        second.aclose.assert_awaited_once()
+        wire.aclose.assert_awaited_once()
+        await pool.close()
+        wire.aclose.assert_awaited_once()
+
+    async def test_late_invalidation_cannot_retire_a_new_login(self):
+        pool = TransportPool()
+
+        def create():
+            return SimpleNamespace(is_closed=False, aclose=AsyncMock())
+
+        async with pool.lease("s", "first", create) as old:
+            original = pool.generation("s")
+        async with pool.lease("s", "second", create) as latest:
+            await pool.invalidate("s", expected=original)
+            old.aclose.assert_awaited_once()
+        async with pool.lease("s", "second", create) as current:
+            self.assertIs(current, latest)
+            latest.aclose.assert_not_awaited()
+        await pool.shutdown()
+        latest.aclose.assert_awaited_once()
+        with self.assertRaises(TransportRetired):
+            async with pool.lease("s", "third", create):
+                self.fail("Shutdown must be final")
+
+    async def test_failed_borrow_does_not_orphan_the_new_route(self):
+        pool = TransportPool()
+        old = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        new = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+
+        def broken(_):
+            raise RuntimeError("client construction failed")
+
+        async with pool.lease("s", "first", lambda: old):
+            pass
+        with self.assertRaisesRegex(RuntimeError, "construction"):
+            async with pool.lease(
+                "s", "second", lambda: new, owner=self, borrow=broken
+            ):
+                self.fail("Unexpected dispatch")
+        old.aclose.assert_awaited_once()
+        new.aclose.assert_awaited_once()
+        self.assertEqual(pool.clients, [])
+
+    async def test_shutdown_when_rotation_is_still_waiting_for_old_clients(self):
+        pool = TransportPool()
+        entered, done = asyncio.Event(), asyncio.Event()
+
+        async def slow():
+            entered.set()
+            await done.wait()
+
+        old = SimpleNamespace(is_closed=False, aclose=slow)
+        new = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        client = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        async with pool.lease("s", "first", lambda: old):
+            pass
+
+        async def acquire():
+            async with pool.lease(
+                "s", "second", lambda: new, owner=self, borrow=lambda _: client
+            ):
+                self.fail("Shutdown must invalidate pending leases")
+
+        async with asyncio.timeout(5):
+            pending = asyncio.create_task(acquire())
+            await entered.wait()
+            stop = asyncio.create_task(pool.shutdown())
+            await asyncio.sleep(0)
+            self.assertTrue(pool.closed)
+            done.set()
+            with self.assertRaises(TransportRetired):
+                await pending
+            await stop
+        new.aclose.assert_awaited_once()
+        client.aclose.assert_awaited_once()
+        self.assertFalse(pool.clients)
+
+    async def test_rotation_retires_all_clients_but_waits_for_active_streams(self):
+        pool = TransportPool()
+
+        def create():
+            return SimpleNamespace(is_closed=False, aclose=AsyncMock())
+
+        old, new = create(), create()
+
+        def take(name, wire):
+            return pool.lease(
+                "s", id(wire), lambda: wire, owner=name, borrow=lambda _: create()
+            )
+
+        async with take("first", old) as first:
+            async with take("second", old) as second:
+                pass
+            async with take("second", new) as fresh:
+                second.aclose.assert_awaited_once()
+                first.aclose.assert_not_awaited()
+                old.aclose.assert_not_awaited()
+                async with take("first", new) as other:
+                    self.assertIsNot(other, first)
+                    self.assertIsNot(other, fresh)
+                await pool.close()
+                other.aclose.assert_awaited_once()
+                new.aclose.assert_not_awaited()
+            new.aclose.assert_awaited_once()
+        old.aclose.assert_awaited_once()
+        first.aclose.assert_awaited_once()
+
+    async def test_cancel_while_retiring_does_not_lose_the_close_or_replacement(self):
+        pool = TransportPool()
+        closing = asyncio.Event()
+        finish = asyncio.Event()
+        done = asyncio.Event()
+
+        async def slow():
+            closing.set()
+            await finish.wait()
+            done.set()
+
+        first = SimpleNamespace(is_closed=False, aclose=slow)
+        next_client = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        async with pool.lease("s", "v1", lambda: first):
+            pass
+
+        async def rotate():
+            async with pool.lease("s", "v2", lambda: next_client):
+                self.fail("Cancelled acquisition should not be dispatched")
+
+        task = asyncio.create_task(rotate())
+        async with asyncio.timeout(3):
+            await closing.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            finish.set()
+            await pool.close()
+            self.assertTrue(done.is_set())
+        next_client.aclose.assert_awaited_once()
+
+    async def test_closing_one_broken_route_still_closes_the_others(self):
+        pool = TransportPool()
+        a, b = [SimpleNamespace(is_closed=False, aclose=AsyncMock()) for _ in range(2)]
+        a.aclose.side_effect = OSError("sensitive proxy detail")
+        for sid, client in (("a", a), ("b", b)):
+            async with pool.lease(sid, "before", lambda c=client: c):
+                pass
+        with self.assertLogs("src.transport_pool", level="WARNING") as logs:
+            await pool.close()
+        self.assertNotIn("sensitive", str(logs.output))
+        b.aclose.assert_awaited_once()
+
     async def test_competing_refreshes_share_the_new_client_during_slow_close(self):
         pool = TransportPool()
         closing = asyncio.Event()

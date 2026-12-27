@@ -1507,7 +1507,14 @@ class WebSearchConfigIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.service.upsert_provider_source("OpenAI Subscribe", stale)
             self.assertTrue(runtime.native_web_search_enabled())
 
-            reply = await loaded.text_chat(prompt="What is latest?")
+            # Saving the source reloads its providers. Only the replacement
+            # instance may use the refreshed configuration.
+            replacement = self.manager.inst_map[saved_model["id"]]
+            self.assertIsNot(loaded, replacement)
+            with self.assertRaises(provider_module.CredentialSourceError):
+                await loaded.text_chat(prompt="Retired provider")
+            replacement._create_http_client = loaded._create_http_client
+            reply = await replacement.text_chat(prompt="What is latest?")
             self.assertEqual(seen_bodies[1]["tools"], [WEB_SEARCH_TOOL])
             self.assertEqual(seen_bodies[1]["tool_choice"], "auto")
             self.assertEqual(

@@ -11,6 +11,7 @@ from copy import deepcopy
 from dataclasses import replace
 from functools import partial
 from typing import Any
+from urllib.request import getproxies
 
 import httpx
 from astrbot.api import logger
@@ -86,7 +87,7 @@ from .provider_routing import (
     RoutingExhaustedError,
 )
 from .source_editor import HookCompatibilityError
-from .transport_pool import TransportPool
+from .transport_pool import TransportPool, TransportRetired
 
 try:
     from astrbot.core.provider.sources.chat_request import chat_request
@@ -197,6 +198,40 @@ def _owner(snapshot: CredentialSnapshot, proxy: str) -> bytes:
     return digest(
         [snapshot.account_id, snapshot.access_token, snapshot.credential_origin, proxy]
     )
+
+
+def _same_login(left: CredentialSnapshot, right: CredentialSnapshot) -> bool:
+    return (
+        left.source_id == right.source_id
+        and left.credential_origin == right.credential_origin
+        and left.account_id == right.account_id
+        and left.access_token == right.access_token
+        and left.refresh_token == right.refresh_token
+    )
+
+
+def _httpx_module():
+    try:
+        from openai import _base_client
+    except ImportError:
+        return httpx
+    return getattr(_base_client, "httpx", httpx)
+
+
+class _BorrowedTransport(httpx.AsyncBaseTransport):
+    """Forward only the wire request, never the owner's cookies or headers."""
+
+    def __init__(self, router: httpx.AsyncClient) -> None:
+        # Retain HTTPX's own proxy and NO_PROXY selection without replacing
+        # private pool fields. The registry alone closes the owning client.
+        self._select = router._transport_for_url
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self._select(request.url).handle_async_request(request)
+
+
+def _borrow_http_client(router: httpx.AsyncClient) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=_BorrowedTransport(router))
 
 
 def _attempt_limit(request_max_retries: int | None) -> int:
@@ -352,12 +387,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
 
     def _create_http_client(self, provider_config: dict) -> httpx.AsyncClient:
         # Keep the framework's trust roots, SDK module and proxy semantics.
-        try:
-            from openai import _base_client
-        except ImportError:
-            module = httpx
-        else:
-            module = getattr(_base_client, "httpx", httpx)
+        module = _httpx_module()
         return module.AsyncClient(
             proxy=provider_config.get("proxy") or None,
             verify=tls_context(),
@@ -388,9 +418,13 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         )
 
     async def terminate(self) -> None:
-        await self._socket_pool.close()
-        await self._transport_pool.close()
-        await super().terminate()
+        self._terminated = True
+        async with AsyncExitStack() as closing:
+            closing.push_async_callback(super().terminate)
+            closing.push_async_callback(self._transport_pool.close)
+            if shared := getattr(self, "_shared_pool", None):
+                closing.push_async_callback(shared.release, self._transport_pool)
+            closing.push_async_callback(self._socket_pool.close)
 
     def get_current_key(self) -> str:
         return self._bootstrap_access_token
@@ -431,10 +465,50 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 http_client=transport,
             )
 
+    async def _shared_http_pool(
+        self, coordinator, snapshot: CredentialSnapshot
+    ) -> TransportPool | None:
+        shared = getattr(coordinator, "http_transports", None)
+        # A custom factory can have different client defaults or routing.
+        # Keep those clients private, including on incompatible HTTPX versions.
+        if not (
+            isinstance(shared, TransportPool)
+            and getattr(self._create_http_client, "__func__", None)
+            is ProviderOpenAICodex._create_http_client
+            and _httpx_module() is httpx
+            and callable(getattr(httpx.AsyncClient, "_transport_for_url", None))
+        ):
+            shared = None
+        previous = getattr(self, "_shared_pool", None)
+        if previous is not shared:
+            self._shared_pool = shared
+            if previous is not None:
+                await previous.release(self._transport_pool)
+                if (
+                    self._shared_pool is not shared
+                    or getattr(self, "_terminated", False)
+                    or runtime.get_coordinator() is not coordinator
+                ):
+                    raise CredentialSourceError(
+                        "The Provider changed during acquisition."
+                    )
+        if shared:
+            coordinator.providers.ensure_enabled(snapshot.source_id)
+            if not snapshot.access_token or not _same_login(
+                coordinator.read_snapshot(snapshot.source_id), snapshot
+            ):
+                raise CredentialSourceError(
+                    "The Provider login changed before dispatch."
+                )
+        return shared
+
     @asynccontextmanager
     async def source_transport(self, snapshot: CredentialSnapshot):
         """Lease the selected source's transport and request headers."""
+        if getattr(self, "_terminated", False):
+            raise CredentialSourceError("The Provider is no longer active.")
         coordinator = runtime.get_coordinator()
+        shared = await self._shared_http_pool(coordinator, snapshot)
         source = coordinator.source(snapshot.source_id)
         settings = coordinator.source_settings(snapshot.source_id)
         # Model headers remain useful on the preferred source. Never carry another
@@ -488,13 +562,32 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             headers["chatgpt-account-id"] = snapshot.account_id
         proxy = settings["proxy"]
         owner = _owner(snapshot, proxy)
+        env = {} if proxy else getproxies()
+        route = digest(
+            [
+                owner.hex(),
+                snapshot.refresh_token,
+                str(self.client.base_url),
+                *(env.get(k) for k in ("http", "https", "all", "no")),
+            ]
+        )
         self._socket_pool.bind(snapshot.source_id, owner)
-        async with self._transport_pool.lease(
-            snapshot.source_id,
-            (owner.hex(), proxy),
-            lambda: self._create_http_client({**self.provider_config, "proxy": proxy}),
-        ) as transport:
-            yield transport, headers
+        pool = shared or self._transport_pool
+        try:
+            async with pool.lease(
+                snapshot.source_id,
+                (route, tls_context(), asyncio.get_running_loop()),
+                lambda: self._create_http_client(
+                    {**self.provider_config, "proxy": proxy}
+                ),
+                owner=self._transport_pool if shared else None,
+                borrow=_borrow_http_client if shared else None,
+            ) as transport:
+                if getattr(self, "_terminated", False):
+                    raise CredentialSourceError("The Provider is no longer active.")
+                yield transport, headers
+        except TransportRetired as exc:
+            raise CredentialSourceError("The Provider transport was retired.") from exc
 
     @asynccontextmanager
     async def post_for_chat_account(
@@ -522,7 +615,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             async with self.source_transport(snapshot) as (transport, source_headers):
                 current = coordinator.ensure_inference_available(account.source_id)
                 validate(current)
-                if current.access_token != snapshot.access_token:
+                if not _same_login(current, snapshot):
                     raise CredentialSourceError("The chat credentials changed.")
                 request_headers = httpx.Headers(source_headers)
                 request_headers.update(
@@ -1148,10 +1241,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
 
         def validate():
             current = coordinator.ensure_inference_available(source_id)
-            if (
-                current.access_token != snapshot.access_token
-                or current.account_id != snapshot.account_id
-            ):
+            if not _same_login(current, snapshot):
                 raise CredentialSourceError(
                     "The Provider login changed before dispatch. Retry the request."
                 )

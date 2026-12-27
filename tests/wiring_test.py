@@ -117,7 +117,7 @@ def make_config(creds: dict, **overrides) -> dict:
 
 async def test_provider_initialization_and_request_client() -> None:
     print("=== Provider initialization and request isolation ===")
-    provider, _ = _provider_with_source(credentials())
+    provider, conf = _provider_with_source(credentials())
     check(
         provider.provider_config["api_base"] == oauth.CODEX_BASE,
         "api_base points at the Codex backend",
@@ -150,6 +150,14 @@ async def test_provider_initialization_and_request_client() -> None:
         account_id="user-new",
         cooldown_until=None,
         cooldown_reason=None,
+    )
+    conf["provider_sources"][0]["key"] = json.dumps(
+        {
+            "access_token": snapshot.access_token,
+            "refresh_token": snapshot.refresh_token,
+            "account_id": snapshot.account_id,
+            "expires": snapshot.expires,
+        }
     )
     async with provider._source_client(snapshot) as request_client:
         request_headers = request_client.default_headers or {}

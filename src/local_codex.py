@@ -31,6 +31,7 @@ from .credential_store import (
     token_email,
 )
 from .provider_registry import DEVICE, LOCAL, ProviderRegistry
+from .transport_pool import TransportPool
 
 
 @dataclass(repr=False)
@@ -188,6 +189,7 @@ class LocalCredentialCoordinator(CredentialCoordinator):
         self.local_store = local_store
         self.legacy_follow_local = legacy_follow_local
         self.providers = ProviderRegistry(self)
+        self.http_transports = TransportPool()
         self._identities: dict[str, tuple[str, str, str]] = {}
         self._local_cooldowns: dict[str, tuple[int | None, str]] = {}
         self._view_secret = secrets.token_bytes(32)
@@ -358,6 +360,8 @@ class LocalCredentialCoordinator(CredentialCoordinator):
     ) -> CredentialSnapshot:
         source_id = source_id or self.default_source_id
         initial = self.read_snapshot(source_id)
+        if not initial.access_token:
+            await self.http_transports.invalidate(source_id)
         if validate_snapshot is not None:
             validate_snapshot(initial)
         if initial.credential_origin == LOCAL and not initial.access_token:
@@ -365,18 +369,30 @@ class LocalCredentialCoordinator(CredentialCoordinator):
                 "Sign in to local Codex on the AstrBot host.", credential_origin=LOCAL
             )
         if initial.credential_origin != "local_codex":
-            return await super().get_snapshot(
+            previous = self.http_transports.generation(source_id)
+            resolved = await super().get_snapshot(
                 source_id,
                 force_refresh=force_refresh,
                 check_cooldown=check_cooldown,
                 validate_snapshot=validate_snapshot,
             )
+            if previous is not None and (
+                initial.access_token,
+                initial.refresh_token,
+            ) != (
+                resolved.access_token,
+                resolved.refresh_token,
+            ):
+                # A concurrent waiter may already be using the new login.
+                await self.http_transports.invalidate(source_id, expected=previous)
+            return resolved
         async with self.source_lock(source_id):
             snapshot = self.read_snapshot(source_id)
             if validate_snapshot is not None:
                 validate_snapshot(snapshot)
             if snapshot.credential_origin == "local_codex":
                 if not snapshot.access_token:
+                    await self.http_transports.invalidate(source_id)
                     raise ReauthenticationRequiredError(
                         "Sign in to local Codex on the AstrBot host.",
                         credential_origin=LOCAL,
@@ -440,6 +456,7 @@ class LocalCredentialCoordinator(CredentialCoordinator):
                                 and current.access_token == refreshed["access_token"]
                             ):
                                 self._states[source_id] = CredentialStatus("ready")
+                                await self.http_transports.invalidate(source_id)
                                 return current
         # A login changed while refreshing. Resolve again after releasing the lock.
         if _switch_attempt >= 2:

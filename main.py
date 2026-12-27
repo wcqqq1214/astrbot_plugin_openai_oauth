@@ -314,5 +314,8 @@ class OpenAI_OAuth_Plugin(Star):
             self._version_task.cancel()
             await asyncio.gather(self._version_task, return_exceptions=True)
             self._version_task = None
-        await login.terminate()
-        runtime.terminate()
+        try:
+            await login.terminate()
+        finally:
+            runtime.terminate()
+            await runtime.close_http_transports()

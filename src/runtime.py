@@ -19,6 +19,7 @@ from .oauth import (
     CODEX_BASE,
     DEFAULT_ORIGINATOR,
 )
+from .transport_pool import TransportPool
 
 _REFRESH_SKEW_SECONDS = 120
 PROVIDER_TYPE = "OpenAI Subscribe"
@@ -219,6 +220,8 @@ def configure(context: Context, config: AstrBotConfig) -> None:
         )
         oauth.set_codex_home(_local_codex_store.path.parent)
         coordinator = _resolve_coordinator()
+        if coordinator.http_transports.closed:
+            coordinator.http_transports = TransportPool()
         coordinator.check_write = ensure_compatible
         fields.update(definitions)
         _remove_source_guard = source_editor.install(
@@ -312,6 +315,12 @@ async def initialize(context: Context) -> None:
             logger.debug(
                 "OpenAI Subscribe ChatUI activity updates unavailable: %s", exc
             )
+
+
+async def close_http_transports() -> None:
+    """Release shared routes even when AstrBot retains model instances."""
+    if _credential_coordinator is not None:
+        await _credential_coordinator.http_transports.shutdown()
 
 
 def terminate() -> None:
