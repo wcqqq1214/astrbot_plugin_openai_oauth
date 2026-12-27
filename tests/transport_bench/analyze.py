@@ -276,19 +276,23 @@ def traces(spec):
     return sorted(result, key=lambda t: t["requests"][0]["utc"])
 
 
-def check_observations(rows):
-    """Apply the same protocol and account-independent checks on offline rebuilds."""
-    versions = {
-        r.get("sse_control_version", 1)
-        for t in rows
-        if t["arm"] in ("B", "C", "L")
-        for r in t["requests"]
-        if r.get("sends")
-    }
+def check_sse_controls(requests):
+    versions = {r.get("sse_control_version", 1) for r in requests}
     if len(versions) > 1 or not versions <= {1, SSE_CONTROL_VERSION}:
         raise ValueError(
             "Incompatible SSE control versions. Analyze each policy separately."
         )
+
+
+def check_observations(rows):
+    """Apply the same protocol and account-independent checks on offline rebuilds."""
+    check_sse_controls(
+        r
+        for t in rows
+        if t["arm"] in ("B", "C", "L")
+        for r in t["requests"]
+        if r.get("sends")
+    )
     for t in rows:
         arm = t["arm"]
         requests = t["requests"]
@@ -854,6 +858,9 @@ def package(rows, folder, local, font=None):
             annotate(t, r)
     if not local.keys() <= {"replay", "timeouts"}:
         raise ValueError("Unknown local control")
+    check_sse_controls(
+        r for r in local.get("replay", ()) if r["transport"] in ("http_sse", "json_sse")
+    )
     local = clean(local)
     turns = list(map(turn, rows))
     requests = [request(t, r) for t in rows for r in t["requests"]]

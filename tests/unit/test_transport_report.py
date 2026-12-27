@@ -334,6 +334,17 @@ class ReportTests(unittest.TestCase):
             ):
                 self.a.check_observations([before, after])
 
+    def test_local_replays_keep_typed_controls_on_one_policy(self):
+        old = {"transport": "http_sse"}
+        new = {**old, "sse_control_version": 2}
+        socket = {"transport": "websocket", "sse_control_version": None}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for batch in ([old, new], [old, {**new, "transport": "json_sse"}]):
+                with self.assertRaisesRegex(ValueError, "SSE control"):
+                    self.a.package([], folder, {"replay": batch})
+            self.a.package([], folder, {"replay": [socket, new]})
+
     def test_unmeasured_encoded_bytes_are_not_inferred_from_body_length(self):
         for extra, measured in (
             ({"frame_bytes": 66}, 66),
