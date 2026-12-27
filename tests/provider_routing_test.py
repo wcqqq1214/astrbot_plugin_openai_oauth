@@ -597,6 +597,30 @@ class RoutingTests(RoutingFixture):
         await self.collect()
         self.assertEqual(self.requested(), ["local", "other"])
 
+    async def test_sdk_close_error_cannot_hide_hosted_snapshot_quota(self):
+        class Failure(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                event = {
+                    "type": "error",
+                    "error": {"code": "usage_limit_reached"},
+                    "response": {"output": [{"type": "web_search_call"}]},
+                }
+                yield f"data: {json.dumps(event)}\n\n".encode()
+
+            async def aclose(self):
+                raise httpx.CloseError("fixture")
+
+        self.outcomes["local"] = [
+            httpx.Response(
+                200, stream=Failure(), headers={"content-type": "text/event-stream"}
+            )
+        ]
+        await self.collect(public=True)
+        self.assertEqual(self.requested(), ["local"])
+        self.assert_interrupted_stream(self.output)
+        self.usage.assert_awaited_once()
+        self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
+
     async def test_cooldown_write_failure_cannot_replay_a_preview(self):
         with patch.object(
             self.coordinator, "mark_cooling", side_effect=OSError("write failed")

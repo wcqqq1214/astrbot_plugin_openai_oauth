@@ -115,6 +115,37 @@ class CodexStreamMixin:
             return {key: getattr(parsed, key) for key in assembled}
         return assembled
 
+    def _stream_failure(self, event: Any, response: Any) -> StreamEventError:
+        """Preserve quota signals from either envelope without retaining output."""
+        field = self._field
+        error = field(event, "error") or field(response, "error") or event
+        code = field(error, "code") or field(event, "code")
+        if isinstance(error, str):
+            code = code or error
+        param = field(error, "param") or field(event, "param")
+        status = (
+            field(event, "status")
+            or field(event, "status_code")
+            or field(error, "status")
+            or field(error, "status_code")
+        )
+        return StreamEventError(
+            "Responses API stream failed.",
+            code=code,
+            param=param,
+            status_code=status
+            if isinstance(status, int) and 400 <= status < 600
+            else None,
+            body={
+                "error": {
+                    "code": code,
+                    "param": param,
+                    "type": field(error, "type"),
+                    "message": field(error, "message", ""),
+                }
+            },
+        )
+
     async def _consume_stream(
         self,
         stream: Any,
@@ -196,27 +227,7 @@ class CodexStreamMixin:
                 continue
 
             if event_type == "error":
-                error_obj = self._field(event, "error") or self._field(
-                    event_response, "error"
-                )
-                code = self._field(event, "code") or self._field(
-                    error_obj, "code", "stream_error"
-                )
-                raise StreamEventError(
-                    "Responses API stream failed.",
-                    code=code,
-                    param=self._field(event, "param")
-                    or self._field(error_obj, "param"),
-                    body=(
-                        {"error": error_obj}
-                        if error_obj is not None
-                        else {
-                            "code": code,
-                            "param": self._field(event, "param"),
-                            "message": self._field(event, "message", ""),
-                        }
-                    ),
-                )
+                raise self._stream_failure(event, event_response)
 
             if event_type in {"response.output_text.delta", "response.refusal.delta"}:
                 delta = self._field(event, "delta", "")
@@ -389,25 +400,7 @@ class CodexStreamMixin:
                     event_type == "response.failed"
                     or self._field(event_response, "status") == "failed"
                 ):
-                    error = self._field(event_response, "error")
-                    code = self._field(error, "code", "unknown_error")
-                    raise StreamEventError(
-                        "Responses API request failed.",
-                        code=code,
-                        param=self._field(error, "param"),
-                        body=(
-                            {
-                                "error": {
-                                    "code": code,
-                                    "param": self._field(error, "param"),
-                                    "type": self._field(error, "type"),
-                                    "message": self._field(error, "message", ""),
-                                }
-                            }
-                            if error is not None
-                            else None
-                        ),
-                    )
+                    raise self._stream_failure(event, event_response)
                 final: LLMResponse | None = None
                 if event_response is not None:
                     if (

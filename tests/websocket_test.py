@@ -456,19 +456,23 @@ class WebSocketTests(RoutingFixture):
                     self.assertFalse(self.requests)
 
     async def test_hosted_socket_error_snapshot_still_cools_exhausted_account(self):
+        await self._check_hosted_quota("error", nested=True)
+
+    async def test_hosted_socket_failure_keeps_top_level_quota_error(self):
+        await self._check_hosted_quota("response.failed", nested=False)
+
+    async def test_hosted_socket_failure_keeps_quota_http_status(self):
+        await self._check_hosted_quota(
+            "response.failed", nested=True, message_only=True
+        )
+
+    async def _check_hosted_quota(self, kind, *, nested, message_only=False):
         await self.registry.edit("local", routing_mode="auto")
-        self.replies = [
-            [
-                {
-                    "type": "error",
-                    "status": 429,
-                    "response": {
-                        "output": [{"type": "web_search_call", "status": "completed"}],
-                        "error": {"code": "usage_limit_reached"},
-                    },
-                }
-            ]
-        ]
+        response = {"output": [{"type": "web_search_call", "status": "completed"}]}
+        event = {"type": kind, "status": 429, "response": response}
+        target = response if nested else event
+        target["error"] = {"message" if message_only else "code": "usage_limit_reached"}
+        self.replies = [[event]]
         self.assert_interrupted_stream(await self.public(request_max_retries=4))
         self.assertEqual(len(self.messages), 1)
         self.assertFalse(self.requests)

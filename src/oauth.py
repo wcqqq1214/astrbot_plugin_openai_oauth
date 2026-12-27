@@ -537,11 +537,13 @@ class StreamEventError(RuntimeError):
         code: Any = None,
         param: Any = None,
         body: Any = None,
+        status_code: int | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.param = param
         self.body = body
+        self.status_code = status_code
 
 
 def _status_code(error: BaseException) -> int | None:

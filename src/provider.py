@@ -118,18 +118,17 @@ class _CodexSSEStream[T](AsyncStream[T]):
                 yield frame
                 self._frame = None
 
-    def error_has_hosted_output(self) -> bool:
+    def hosted_error_event(self) -> dict | None:
         # A top-level error makes the SDK raise before yielding. APIError.body
         # omits sibling fields, so re-read just that frame on the error path.
         if self._frame is None:
-            return False
+            return None
         with suppress(ValueError):
             event = self._frame.json()
             response = event.get("response") if isinstance(event, dict) else None
-            return isinstance(response, dict) and has_hosted_output(
-                response.get("output")
-            )
-        return False
+            if isinstance(response, dict) and has_hosted_output(response.get("output")):
+                return event
+        return None
 
 
 async def _drain_sse(stream: AsyncStream) -> None:
@@ -737,16 +736,35 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             stream = await self._create_sse(
                 request_client, deepcopy(body), session_headers
             )
+            reader = asyncio.current_task()
+            pending = reader.cancelling() if reader else 0
             completed = False
             try:
                 yield stream
                 completed = True
-            except APIError:
+            except (APIError, httpx.TransportError, OSError) as exc:
+                # The SDK's internal close runs before control reaches our
+                # teardown. It can mask a cancellation or an API rejection.
+                # Consecutive calls to anext() may run in different tasks.
                 if (
-                    isinstance(stream, _CodexSSEStream)
-                    and stream.error_has_hosted_output()
+                    reader
+                    and reader is asyncio.current_task()
+                    and reader.cancelling() > pending
+                ):
+                    raise asyncio.CancelledError from None
+                if isinstance(exc, httpx.CloseError) and isinstance(
+                    exc.__context__, asyncio.CancelledError
+                ):
+                    raise exc.__context__ from None
+                if isinstance(stream, _CodexSSEStream) and (
+                    event := stream.hosted_error_event()
                 ):
                     mark_exposed()
+                    raise self._stream_failure(event, event["response"]) from None
+                if isinstance(exc, httpx.CloseError) and isinstance(
+                    exc.__context__, APIError
+                ):
+                    raise exc.__context__ from None
                 raise
             finally:
                 await _finish_sse(stream, completed=completed)

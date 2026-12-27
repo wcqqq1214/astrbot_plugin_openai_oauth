@@ -145,6 +145,7 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         tools=None,
         service_tier=None,
         custom_extra_body=None,
+        fail_close=False,
     ):
         requests = []
         self.headers = []
@@ -157,9 +158,16 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
 
             async def __aiter__(self):
                 for event in self.events:
+                    if isinstance(event, asyncio.Event):
+                        event.set()
+                        await asyncio.Event().wait()
                     if isinstance(event, BaseException):
                         raise event
                     yield f"data: {json.dumps(event)}\n\n".encode()
+
+            async def aclose(self):
+                if fail_close:
+                    raise httpx.CloseError("fixture")
 
         def handle(request):
             self.assertTrue(all(response.is_closed for response in responses))
@@ -391,10 +399,40 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                 "output": [{"type": "web_search_call", "status": "completed"}]
             },
         }
+        for fail_close in (False, True):
+            with self.subTest(fail_close=fail_close):
+                requests, result, error, delays = await self.run_stream(
+                    [[event], SUCCESS], limit=2, fail_close=fail_close
+                )
+                self.assertIsInstance(error, provider_module.StreamInterrupted)
+                self.assertEqual((len(requests), result, delays), (1, [], []))
+
+    async def test_sdk_close_error_cannot_turn_cancel_into_retry(self):
         requests, result, error, delays = await self.run_stream(
-            [[event], SUCCESS], limit=2
+            [[asyncio.CancelledError()], SUCCESS], limit=2, fail_close=True
         )
-        self.assertIsInstance(error, provider_module.StreamInterrupted)
+        self.assertIsInstance(error, asyncio.CancelledError)
+        self.assertEqual((len(requests), result, delays), (1, [], []))
+
+    async def test_cancel_before_first_frame_even_if_sdk_close_fails(self):
+        reading = asyncio.Event()
+        task = asyncio.create_task(
+            self.run_stream([[reading], SUCCESS], limit=2, fail_close=True)
+        )
+        async with asyncio.timeout(3):
+            await reading.wait()
+            task.cancel()
+            requests, result, error, delays = await task
+        self.assertIsInstance(error, asyncio.CancelledError)
+        self.assertEqual((len(requests), result, delays), (1, [], []))
+
+    async def test_sdk_close_error_preserves_nonretryable_rejection(self):
+        event = {"type": "error", "error": {"code": "invalid_request_error"}}
+        requests, result, error, delays = await self.run_stream(
+            [[event], SUCCESS], limit=2, fail_close=True
+        )
+        self.assertIsInstance(error, APIError)
+        self.assertEqual(error.body, event["error"])
         self.assertEqual((len(requests), result, delays), (1, [], []))
 
     async def test_close_error_does_not_replace_completion_or_cancellation(self):
