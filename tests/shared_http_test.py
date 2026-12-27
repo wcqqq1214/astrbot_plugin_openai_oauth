@@ -149,6 +149,43 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(seen, ["response.output_text.delta", "response.completed"])
         return self.seen[-1]
 
+    async def test_class_level_factory_keeps_its_own_clients_and_defaults(self):
+        def factory(provider, _config):
+            return adapter.httpx.AsyncClient(
+                headers={"x-private-model": provider.provider_config["id"]},
+                trust_env=False,
+            )
+
+        with patch.object(adapter.ProviderOpenAICodex, "_create_http_client", factory):
+            first, h1 = await self.send(self.a)
+            second, h2 = await self.send(self.b)
+            self.assertIsNot(first, second)
+            self.assertEqual((h1["x-private-model"], h2["x-private-model"]), ("a", "b"))
+            self.assertIs((await self.send(self.a))[0], first)
+
+    async def test_private_factory_obeys_refresh_shutdown_and_disable(self):
+        self.a._create_http_client = lambda _: adapter.httpx.AsyncClient(
+            trust_env=False
+        )
+        await self.send(self.a)
+        await self.send(self.b)
+        await self.coordinator.get_snapshot("one", force_refresh=True)
+        self.assertTrue(all(c.is_closed for c in self.clients))
+        await self.send(self.a)
+        prior = self.coordinator.read_snapshot("one")
+        await self.coordinator.providers.edit("one", enabled=False)
+        self.assertTrue(self.clients[-1].is_closed)
+        with self.assertRaises(CredentialSourceError):
+            async with self.a.source_transport(prior):
+                self.fail("Private client accepted a disabled account")
+        await self.coordinator.providers.edit("one", enabled=True)
+        _, h = await self.send(self.a)
+        self.assertNotIn("cookie", h)
+        await self.coordinator.http_transports.shutdown()
+        self.assertTrue(self.clients[-1].is_closed)
+        with self.assertRaises(CredentialSourceError):
+            await self.send(self.a)
+
     async def test_shared_connection_keeps_per_provider_headers_and_cookies(self):
         for provider in (self.a, self.b, self.a, self.b):
             await self.send(provider)

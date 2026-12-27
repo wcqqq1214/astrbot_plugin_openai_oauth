@@ -376,7 +376,7 @@ class LocalCredentialCoordinator(CredentialCoordinator):
                 check_cooldown=check_cooldown,
                 validate_snapshot=validate_snapshot,
             )
-            if previous is not None and (
+            if previous and (
                 initial.access_token,
                 initial.refresh_token,
             ) != (

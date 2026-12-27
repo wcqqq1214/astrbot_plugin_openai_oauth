@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from contextlib import AsyncExitStack
 from copy import copy
 from typing import Any
 
@@ -309,13 +310,12 @@ class OpenAI_OAuth_Plugin(Star):
             await login.handle_login(event, action)
 
     async def terminate(self) -> None:
-        """Stop background discovery and device login during plugin unload."""
-        if self._version_task is not None:
-            self._version_task.cancel()
-            await asyncio.gather(self._version_task, return_exceptions=True)
-            self._version_task = None
-        try:
-            await login.terminate()
-        finally:
-            runtime.terminate()
-            await runtime.close_http_transports()
+        """Stop background activity and release routes even if a hook fails."""
+        async with AsyncExitStack() as closing:
+            closing.push_async_callback(runtime.close_http_transports)
+            closing.callback(runtime.terminate)
+            closing.push_async_callback(login.terminate)
+            if self._version_task is not None:
+                self._version_task.cancel()
+                await asyncio.gather(self._version_task, return_exceptions=True)
+                self._version_task = None

@@ -1766,6 +1766,37 @@ class RoutingTests(RoutingFixture):
         await self.collect()
         self.assertEqual(self.requested(), ["local", "other"])
 
+    async def check_teardown_during_retry(self, close):
+        self.outcomes["local"] = [503]
+        self.on_sleep = close
+        stream = self.provider._stream_from_source(
+            "local", {"model": "test-model", "input": []}, None, request_max_retries=2
+        )
+        with self.assertRaises(provider_module.CredentialSourceError):
+            async for _ in stream:
+                self.fail("A retired lease retried its POST")
+        self.assertEqual(self.requested(), ["local"])
+
+    async def test_terminate_during_retry_prevents_new_posts(self):
+        await self.check_teardown_during_retry(self.provider.terminate)
+
+    async def test_shutdown_during_retry_prevents_new_posts(self):
+        await self.check_teardown_during_retry(
+            self.coordinator.http_transports.shutdown
+        )
+
+    async def test_proxy_switch_during_retry_prevents_posts_on_the_old_route(self):
+        async def change_proxy():
+            self.coordinator.source("local")["proxy"] = "http://replacement.invalid"
+
+        await self.check_teardown_during_retry(change_proxy)
+
+    async def test_relogin_during_retry_invalidates_even_an_identical_login(self):
+        async def invalidate():
+            await self.coordinator.http_transports.invalidate("local")
+
+        await self.check_teardown_during_retry(invalidate)
+
     async def test_disable_inflight_does_not_interrupt_response(self):
         async def disable(sid):
             await self.registry.edit(sid, enabled=False)

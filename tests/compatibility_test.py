@@ -149,6 +149,27 @@ class CompatibilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private-secret", str(log.call_args_list))
         await self.assert_blocked()
 
+    async def test_unload_closes_http_pool_even_if_an_integration_hook_fails(self):
+        runtime.configure(self.context, {})
+        old = runtime.get_coordinator().http_transports
+        with (
+            patch.object(
+                runtime, "terminate", side_effect=RuntimeError("hook cleanup failed")
+            ),
+            patch.object(plugin.login, "terminate", new=AsyncMock()),
+            self.assertRaisesRegex(RuntimeError, "hook cleanup"),
+        ):
+            await plugin.OpenAI_OAuth_Plugin.terminate(
+                SimpleNamespace(_version_task=None)
+            )
+        self.assertTrue(old.closed)
+        runtime.configure(self.context, {})
+        new = runtime.get_coordinator().http_transports
+        self.assertIsNot(new, old)
+        self.assertFalse(new.closed)
+        self.assertTrue(old.closed)
+        runtime.terminate()
+
     async def test_success_recovery_preserves_records_and_stale_cleanup_is_safe(self):
         correct_fields = self.fields()
         self.metadata["provider_group"]["metadata"]["provider"]["items"] = None

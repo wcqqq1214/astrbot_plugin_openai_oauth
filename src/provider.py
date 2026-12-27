@@ -379,6 +379,11 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         return pool
 
     @property
+    def _http_owner(self) -> object:
+        # The registry must not keep the Provider or its credentials alive.
+        return self.__dict__.setdefault("_owner_token", object())
+
+    @property
     def _socket_pool(self) -> SocketPool:
         pool = self.__dict__.get("_sockets")
         if pool is None:
@@ -396,6 +401,10 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 max_connections=100, max_keepalive_connections=20, keepalive_expiry=60
             ),
         )
+
+    # Keep the original method identity even when an extension replaces
+    # _create_http_client on the class rather than an individual instance.
+    _default_http_factory = _create_http_client
 
     @staticmethod
     async def _create_sse(
@@ -421,9 +430,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         self._terminated = True
         async with AsyncExitStack() as closing:
             closing.push_async_callback(super().terminate)
-            closing.push_async_callback(self._transport_pool.close)
-            if shared := getattr(self, "_shared_pool", None):
-                closing.push_async_callback(shared.release, self._transport_pool)
+            closing.push_async_callback(self._transport_pool.release, self._http_owner)
             closing.push_async_callback(self._socket_pool.close)
 
     def get_current_key(self) -> str:
@@ -465,34 +472,35 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 http_client=transport,
             )
 
-    async def _shared_http_pool(
-        self, coordinator, snapshot: CredentialSnapshot
-    ) -> TransportPool | None:
-        shared = getattr(coordinator, "http_transports", None)
-        # A custom factory can have different client defaults or routing.
-        # Keep those clients private, including on incompatible HTTPX versions.
-        if not (
-            isinstance(shared, TransportPool)
-            and getattr(self._create_http_client, "__func__", None)
-            is ProviderOpenAICodex._create_http_client
+    async def _bind_http_pool(self, coordinator, snapshot: CredentialSnapshot) -> bool:
+        registry = getattr(coordinator, "http_transports", None)
+        if not isinstance(registry, TransportPool):
+            registry = None
+        factory = getattr(
+            self._create_http_client, "__func__", self._create_http_client
+        )
+        shared = (
+            registry is not None
+            and factory is ProviderOpenAICodex._default_http_factory
             and _httpx_module() is httpx
             and callable(getattr(httpx.AsyncClient, "_transport_for_url", None))
-        ):
-            shared = None
-        previous = getattr(self, "_shared_pool", None)
-        if previous is not shared:
-            self._shared_pool = shared
+        )
+        setup = (registry, factory, shared)
+        if getattr(self, "_http_setup", None) != setup:
+            previous = self.__dict__.get("_transports")
+            self._http_setup = setup
+            self._transports = registry or TransportPool()
             if previous is not None:
-                await previous.release(self._transport_pool)
+                await previous.release(self._http_owner)
                 if (
-                    self._shared_pool is not shared
+                    self._http_setup != setup
                     or getattr(self, "_terminated", False)
                     or runtime.get_coordinator() is not coordinator
                 ):
                     raise CredentialSourceError(
                         "The Provider changed during acquisition."
                     )
-        if shared:
+        if registry is not None:
             coordinator.providers.ensure_enabled(snapshot.source_id)
             if not snapshot.access_token or not _same_login(
                 coordinator.read_snapshot(snapshot.source_id), snapshot
@@ -502,13 +510,25 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 )
         return shared
 
+    def _http_fingerprint(self, snapshot: CredentialSnapshot, proxy: str):
+        env = {} if proxy else getproxies()
+        route = digest(
+            [
+                _owner(snapshot, proxy).hex(),
+                snapshot.refresh_token,
+                str(self.client.base_url),
+                *(env.get(k) for k in ("http", "https", "all", "no")),
+            ]
+        )
+        return route, tls_context(), asyncio.get_running_loop()
+
     @asynccontextmanager
     async def source_transport(self, snapshot: CredentialSnapshot):
         """Lease the selected source's transport and request headers."""
         if getattr(self, "_terminated", False):
             raise CredentialSourceError("The Provider is no longer active.")
         coordinator = runtime.get_coordinator()
-        shared = await self._shared_http_pool(coordinator, snapshot)
+        shared = await self._bind_http_pool(coordinator, snapshot)
         source = coordinator.source(snapshot.source_id)
         settings = coordinator.source_settings(snapshot.source_id)
         # Model headers remain useful on the preferred source. Never carry another
@@ -561,26 +581,15 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         if snapshot.account_id:
             headers["chatgpt-account-id"] = snapshot.account_id
         proxy = settings["proxy"]
-        owner = _owner(snapshot, proxy)
-        env = {} if proxy else getproxies()
-        route = digest(
-            [
-                owner.hex(),
-                snapshot.refresh_token,
-                str(self.client.base_url),
-                *(env.get(k) for k in ("http", "https", "all", "no")),
-            ]
-        )
-        self._socket_pool.bind(snapshot.source_id, owner)
-        pool = shared or self._transport_pool
+        self._socket_pool.bind(snapshot.source_id, _owner(snapshot, proxy))
         try:
-            async with pool.lease(
+            async with self._transport_pool.lease(
                 snapshot.source_id,
-                (route, tls_context(), asyncio.get_running_loop()),
+                self._http_fingerprint(snapshot, proxy),
                 lambda: self._create_http_client(
                     {**self.provider_config, "proxy": proxy}
                 ),
-                owner=self._transport_pool if shared else None,
+                owner=self._http_owner,
                 borrow=_borrow_http_client if shared else None,
             ) as transport:
                 if getattr(self, "_terminated", False):
@@ -1245,6 +1254,19 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 raise CredentialSourceError(
                     "The Provider login changed before dispatch. Retry the request."
                 )
+            proxy = coordinator.source_settings(source_id)["proxy"]
+            if (
+                getattr(self, "_terminated", False)
+                or runtime.get_coordinator() is not coordinator
+                or binding is None
+                or self._transport_pool.binding(
+                    source_id, self._http_owner, self._http_fingerprint(current, proxy)
+                )
+                is not binding
+            ):
+                raise CredentialSourceError(
+                    "The Provider transport was retired before dispatch."
+                )
 
         def guard():
             validate()
@@ -1303,6 +1325,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         )
                     ) as stream,
                 ):
+                    # The same lease spans retries. An in-flight response can
+                    # finish, but every new send must still own this binding.
+                    binding = self._transport_pool.binding(source_id, self._http_owner)
                     async for response in stream:
                         emitted_chunk = True
                         if not response.is_chunk and response.role != "err":
