@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests" / "transport_bench"), str(ROOT)]
@@ -16,7 +18,7 @@ import httpcore
 import httpx
 from aiohttp import web
 from httpcore._backends.auto import AutoBackend
-from metrics import Trace, clock, current, instrument
+from metrics import AsyncPoolRequest, Trace, clock, current, instrument
 from openai import AsyncOpenAI
 from openai.types.responses import ResponseTextDeltaEvent
 from sdk_control import typed_events
@@ -291,6 +293,93 @@ class ProxyTimingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("proxy_tls_ms" in row, stage != "proxy_tls")
                 self.assertEqual("tls_ms" in row, stage is None)
                 self.assertEqual("sent_ms" in row, stage is None)
+
+    async def test_failed_tcp_and_pool_wait_belong_only_to_that_http_attempt(self):
+        trace = Trace("chat", clock())
+        loop = asyncio.get_running_loop()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(loop, "sock_connect", AsyncMock()))
+            stack.enter_context(patch.object(loop, "getaddrinfo", AsyncMock()))
+            stack.enter_context(
+                patch.object(AsyncPoolRequest, "wait_for_connection", AsyncMock())
+            )
+            instrument(stack)
+            stack.callback(current.reset, current.set(trace))
+            trace.request(b"{}", "HTTP")
+            await loop.getaddrinfo("fixture.invalid", 443)
+            await loop.sock_connect(None, None)
+            await AsyncPoolRequest.wait_for_connection(None)
+            trace.request(b"{}", "HTTP")
+            for k in ("tcp_ms", "dns_ms", "pool_wait_ms"):
+                self.assertNotIn(k, trace.row)
+                self.assertIn(k, trace.row["http_attempts"][0])
+            await AsyncPoolRequest.wait_for_connection(None)
+            self.assertEqual(
+                trace.row["http_attempts"][1],
+                {"pool_wait_ms": trace.row["pool_wait_ms"]},
+            )
+
+    async def test_ws_upgrade_failure_never_publishes_proxy_tls_as_origin(self):
+        trace = Trace("chat", clock())
+        protocol = asyncio.sslproto.SSLProtocol
+
+        async def open_socket(_self, _route):
+            fake = SimpleNamespace()
+            protocol._start_handshake(fake)
+            protocol._on_handshake_complete(fake, None)
+            protocol._start_handshake(fake)
+            protocol._on_handshake_complete(fake, ConnectionError())
+            raise ConnectionError("target unavailable")
+
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(protocol, "_start_handshake", lambda *_: None)
+            )
+            stack.enter_context(
+                patch.object(protocol, "_on_handshake_complete", lambda *_: None)
+            )
+            stack.enter_context(
+                patch.object(adapter.SocketPool, "_connect", open_socket)
+            )
+            instrument(stack)
+            stack.callback(current.reset, current.set(trace))
+            with self.assertRaises(ConnectionError):
+                await adapter.SocketPool()._connect(None)
+        self.assertNotIn("tls_handshake_ms", trace.row)
+        self.assertNotIn("tls_end_ms", trace.row)
+
+    async def test_rejected_http_body_and_eof_do_not_transfer_to_a_retry(self):
+        trace = Trace("chat", clock())
+        wire = httpcore.AsyncMockStream(
+            [b"HTTP/1.1 503 Unavailable\r\nContent-Length: 2\r\n\r\n{}"]
+        )
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(AutoBackend, "connect_tcp", return_value=wire)
+            )
+            instrument(stack)
+            stack.callback(current.reset, current.set(trace))
+            async with (
+                httpx.AsyncClient(trust_env=False) as client,
+                client.stream(
+                    "POST", "https://origin.invalid/responses", content=b"{}"
+                ) as response,
+            ):
+                await response.aread()
+        self.assertFalse(trace.finish()["interrupted"])
+        self.assertIn("http_eof_ms", trace.row)
+        trace, _ = await self.send("http://proxy.invalid", "tls", trace=trace)
+        row = trace.finish()
+        self.assertEqual(row["http_attempts"][0]["status"], 503)
+        for key in (
+            "http_eof_ms",
+            "first_read_ms",
+            "first_raw_ms",
+            "headers_ms",
+            "sent_ms",
+        ):
+            self.assertIn(key, row["http_attempts"][0])
+            self.assertNotIn(key, row)
 
     async def test_retry_cannot_borrow_a_prior_attempts_timestamps(self):
         first, _ = await self.send(None, "headers")

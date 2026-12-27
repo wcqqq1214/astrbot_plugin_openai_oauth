@@ -134,6 +134,7 @@ class Trace:
         self._started = {}
         self._http = {}
         self._tunnel = False
+        self._ws_tls = None
         self._raw = 0
         self.wire_ms = None
         self.protocol = None
@@ -160,8 +161,12 @@ class Trace:
     def add(self, name, ms):
         self.row[name] = round(self.row.get(name, 0) + ms, 3)
 
-    def first(self, name):
-        return self.row.setdefault(name, self.now())
+    def first(self, name, when=None):
+        if name not in self.row:
+            self.row[name] = self.now() if when is None else when
+            if self._http:
+                self._http[name] = self.row[name]
+        return self.row[name]
 
     def request(self, content, protocol, logical=None):
         row = self.row
@@ -178,6 +183,9 @@ class Trace:
                 "sent_ms",
                 "send_start_ms",
                 "send_ms",
+                "tcp_ms",
+                "dns_ms",
+                "pool_wait_ms",
             ):
                 row.pop(key, None)
             self._started.clear()
@@ -185,7 +193,7 @@ class Trace:
             row.setdefault("http_attempts", []).append(self._http)
             self._tunnel = False
             self.http_response = None
-            self.wire_ms = None
+            self.last_read = self.last_raw = self.wire_ms = None
         row["body_bytes"] = len(content)
         sent = json.loads(content)
         row["incremental"] = bool(sent.get("previous_response_id"))
@@ -203,7 +211,7 @@ class Trace:
 
     def raw(self):
         self.last_raw = self.now()
-        self.row.setdefault("first_raw_ms", self.last_raw)
+        self.first("first_raw_ms", self.last_raw)
         self._raw += 1
 
     def network(self, data, *, websocket=False):
@@ -235,7 +243,7 @@ class Trace:
 
     def read(self):
         self.last_read = self.now()
-        self.row.setdefault("first_read_ms", self.last_read)
+        self.first("first_read_ms", self.last_read)
 
     def decoded(self, event):
         stamp = self.last_decoded = self.now()
@@ -377,7 +385,10 @@ class Trace:
             row["burst_ms"] = round(row["last_useful_ms"] - row["useful_ms"], 3)
         row["retries"] = max(0, row["dispatches"] - 1)
         row["interrupted"] = bool(
-            "sent_ms" in row and (not row["success"]) and not row.get("terminal")
+            "sent_ms" in row
+            and not row["success"]
+            and not row.get("terminal")
+            and row.get("status", 200) < 400
         )
         add_stages(row)
         return row
@@ -480,12 +491,22 @@ def instrument(stack: ExitStack):
         @wrapper(owner, method)
         async def measure(original, *args, **kwargs):
             trace = current.get()
+            attempt = (
+                trace._http
+                if trace and trace.row.get("protocol", "").startswith("HTTP")
+                else None
+            )
             start = clock()
             try:
                 return await original(*args, **kwargs)
             finally:
-                if trace:
-                    trace.add(field, (clock() - start) * 1000)
+                elapsed = (clock() - start) * 1000
+                if attempt is not None:
+                    attempt[field] = round(attempt.get(field, 0) + elapsed, 3)
+                    if attempt is trace._http:
+                        trace.row[field] = attempt[field]
+                elif trace:
+                    trace.add(field, elapsed)
 
     timed(loop, "getaddrinfo", "dns_ms")
     timed(loop, "sock_connect", "tcp_ms")
@@ -506,8 +527,9 @@ def instrument(stack: ExitStack):
             and not (args[0] if args else kwargs.get("handshake_exc"))
             and t0[0].row.get("protocol") not in ("HTTP", "HTTP/1.1", "HTTP/2")
         ):
-            t0[0].row["tls_handshake_ms"] = round((clock() - t0[1]) * 1000, 3)
-            t0[0].row["tls_end_ms"] = t0[0].now()
+            # An HTTPS proxy may complete the first handshake before the
+            # origin fails. Publish only the last handshake of a successful WS.
+            t0[0]._ws_tls = (round((clock() - t0[1]) * 1000, 3), t0[0].now())
         return original(self, *args, **kwargs)
 
     @wrapper(AnyIOStream, "read")
@@ -591,8 +613,20 @@ def instrument(stack: ExitStack):
     async def connect(original, self, route):
         trace = current.get()
         start = clock()
+        if trace:
+            trace._ws_tls = None
+            for key in (
+                "tls_handshake_ms",
+                "tls_end_ms",
+                "ws_upgrade_ms",
+                "ws_ready_ms",
+                "ws_connect_ms",
+            ):
+                trace.row.pop(key, None)
         conn = await original(self, route)
         if trace:
+            if trace._ws_tls:
+                trace.row["tls_handshake_ms"], trace.row["tls_end_ms"] = trace._ws_tls
             trace.row["ws_connect_ms"] = round((clock() - start) * 1000, 3)
             trace.row["ws_ready_ms"] = trace.now()
             trace.row["reused"] = False
