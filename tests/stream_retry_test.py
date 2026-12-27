@@ -352,6 +352,51 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(requests), 1)
                 self.assertEqual(delays, [])
 
+    async def test_failed_snapshot_blocks_only_hosted_tool_replay(self):
+        failure = {
+            "status": "failed",
+            "error": {"code": "server_error", "message": "fixture"},
+        }
+        local = {"type": "function_call", "arguments": "{}"}
+        for kind in ("response.failed", "response.incomplete", "response.completed"):
+            with self.subTest(kind=kind):
+                output = [local, {"type": "web_search_call", "status": "completed"}]
+                event = {"type": kind, "response": {**failure, "output": output}}
+                requests, result, error, delays = await self.run_stream(
+                    [[event], SUCCESS], limit=2
+                )
+                self.assertIsInstance(error, provider_module.StreamInterrupted)
+                self.assertEqual((len(requests), result, delays), (1, [], []))
+
+        for output in ([], None, [local], [{"type": "reasoning"}]):
+            with self.subTest(output=output):
+                event = {
+                    "type": "response.failed",
+                    "response": {**failure, "output": output},
+                }
+                requests, result, error, delays = await self.run_stream(
+                    [[event], SUCCESS], limit=2
+                )
+                self.assertIsNone(error)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(result[-1].completion_text, "ok")
+                self.assertEqual(delays, [1])
+
+    async def test_sdk_error_envelope_preserves_hosted_snapshot_boundary(self):
+        # The SDK raises APIError for a top-level error before yielding the event.
+        event = {
+            "type": "error",
+            "error": {"code": "server_error", "message": "fixture"},
+            "response": {
+                "output": [{"type": "web_search_call", "status": "completed"}]
+            },
+        }
+        requests, result, error, delays = await self.run_stream(
+            [[event], SUCCESS], limit=2
+        )
+        self.assertIsInstance(error, provider_module.StreamInterrupted)
+        self.assertEqual((len(requests), result, delays), (1, [], []))
+
     async def test_close_error_does_not_replace_completion_or_cancellation(self):
         close = AsyncStream.close
 
@@ -373,6 +418,18 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(requests), 1)
 
     async def test_cancel_during_done_drain_closes_the_response(self):
+        await self._check_tail_cleanup(cancel=True, fail_close=False)
+
+    async def test_done_drain_close_failure_cannot_mask_external_cancel(self):
+        await self._check_tail_cleanup(cancel=True, fail_close=True)
+
+    async def test_done_drain_deadline_and_close_failure_preserve_answer(self):
+        await self._check_tail_cleanup(cancel=False, fail_close=True)
+
+    async def test_peer_close_failure_cannot_mask_cancel_during_close(self):
+        await self._check_tail_cleanup(cancel=True, fail_close=True, peer_close=True)
+
+    async def _check_tail_cleanup(self, *, cancel, fail_close, peer_close=False):
         draining = asyncio.Event()
         closed = asyncio.Event()
 
@@ -386,10 +443,23 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
 
             async def aclose(self):
                 closed.set()
+                if peer_close:
+                    draining.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        raise httpx.CloseError("fixture")
+                if fail_close:
+                    raise httpx.CloseError("fixture")
 
         def handle(request):
             return httpx.Response(
-                200, stream=StuckTail(), headers={"content-type": "text/event-stream"}
+                200,
+                stream=StuckTail(),
+                headers={
+                    "content-type": "text/event-stream",
+                    "connection": "close" if peer_close else "keep-alive",
+                },
             )
 
         provider = object.__new__(module.ProviderOpenAICodex)
@@ -407,10 +477,65 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
             final = asyncio.create_task(anext(stream))
             async with asyncio.timeout(2):
                 await draining.wait()
-                final.cancel()
-                with self.assertRaises(asyncio.CancelledError):
-                    await final
+                if cancel:
+                    final.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await final
+                    self.assertTrue(final.cancelled())
+                else:
+                    self.assertEqual((await final).completion_text, "ok")
+                    self.assertEqual(final.cancelling(), 0)
             self.assertTrue(closed.is_set())
+
+    async def test_peer_close_skips_drain_but_always_closes_the_stream(self):
+        class Tail(httpx.AsyncByteStream):
+            def __init__(self):
+                self.calls = []
+
+            async def __aiter__(self):
+                for event in SUCCESS:
+                    yield f"data: {json.dumps(event)}\n\n".encode()
+                self.calls.append("drain")
+                yield b"data: [DONE]\n\n"
+
+            async def aclose(self):
+                self.calls.append("close")
+
+        for version, connection, drain in (
+            (b"HTTP/1.1", "keep-alive, ClOsE", False),
+            (b"HTTP/1.0", "close", False),
+            (b"HTTP/1.1", "keep-alive, x-close", True),
+            (b"HTTP/2", "close", True),
+        ):
+            with self.subTest(version=version, connection=connection):
+                tail = Tail()
+                response = httpx.Response(
+                    200,
+                    stream=tail,
+                    headers=[
+                        ("content-type", "text/event-stream"),
+                        ("connection", "other"),
+                        ("connection", connection),
+                    ],
+                    extensions={"http_version": version},
+                )
+                provider = object.__new__(module.ProviderOpenAICodex)
+                provider.provider_config = {}
+                provider.default_params = ["model", "input", "store"]
+                async with AsyncOpenAI(
+                    api_key="test",
+                    http_client=httpx.AsyncClient(
+                        transport=httpx.MockTransport(mock.Mock(return_value=response))
+                    ),
+                ) as client:
+                    items = [
+                        item
+                        async for item in provider._query_stream(
+                            client, {"model": "test", "input": []}, None
+                        )
+                    ]
+                self.assertEqual(items[-1].completion_text, "ok")
+                self.assertEqual(tail.calls, ["drain", "close"] if drain else ["close"])
 
     async def test_terminal_tail_and_done_are_drained_but_a_stuck_eof_is_bounded(self):
         sockets = []

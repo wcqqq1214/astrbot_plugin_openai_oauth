@@ -567,6 +567,36 @@ class RoutingTests(RoutingFixture):
         self.usage.assert_awaited_once()
         self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
 
+    async def test_hosted_snapshot_prevents_retry_and_account_failover(self):
+        for code in ("server_error", "rate_limit_exceeded", "usage_limit_reached"):
+            with self.subTest(code=code):
+                self.requests.clear()
+                self.output.clear()
+                failure = {
+                    "type": "response.failed",
+                    "response": {
+                        "status": "failed",
+                        "output": [{"type": "web_search_call", "status": "completed"}],
+                        "error": {"code": code},
+                    },
+                }
+                self.outcomes["local"] = [
+                    httpx.Response(
+                        200,
+                        text=f"data: {json.dumps(failure)}\n\n",
+                        headers={"content-type": "text/event-stream"},
+                    )
+                ]
+                await self.collect(public=True)
+                self.assertEqual(self.requested(), ["local"])
+                self.assert_interrupted_stream(self.output)
+                self.assertEqual(
+                    self.usage.await_count, int(code == "usage_limit_reached")
+                )
+        self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
+        await self.collect()
+        self.assertEqual(self.requested(), ["local", "other"])
+
     async def test_cooldown_write_failure_cannot_replay_a_preview(self):
         with patch.object(
             self.coordinator, "mark_cooling", side_effect=OSError("write failed")

@@ -29,7 +29,7 @@ from astrbot.core.provider.sources.request_retry import (
     retry_provider_request,
 )
 from astrbot.core.utils.config_number import coerce_int_config
-from openai import AsyncStream
+from openai import APIError, AsyncStream
 
 from . import (
     astrbot_image_bridge,
@@ -55,7 +55,7 @@ from .codex_socket import (
     UnsupportedSocketRequest,
     tls_context,
 )
-from .codex_stream import CodexStreamMixin, EmptyImageFollowupError
+from .codex_stream import CodexStreamMixin, EmptyImageFollowupError, has_hosted_output
 from .continuation import digest
 from .credential_store import (
     CredentialCooldownError,
@@ -102,10 +102,11 @@ _RETRY_PRIVACY = (
 )
 
 
-class _CodexSSEStream(AsyncStream[object]):
+class _CodexSSEStream[T](AsyncStream[T]):
     """Let HTTPX reach EOF even when a completed response ends in [DONE]."""
 
     draining = False
+    _frame: Any = None
 
     async def _iter_events(self):
         # The SDK stops at [DONE] and closes a still-chunked HTTP response.
@@ -113,7 +114,56 @@ class _CodexSSEStream(AsyncStream[object]):
         # inside the same bounded read instead of decoding them as responses.
         async for frame in super()._iter_events():
             if not self.draining:
+                self._frame = frame
                 yield frame
+                self._frame = None
+
+    def error_has_hosted_output(self) -> bool:
+        # A top-level error makes the SDK raise before yielding. APIError.body
+        # omits sibling fields, so re-read just that frame on the error path.
+        if self._frame is None:
+            return False
+        with suppress(ValueError):
+            event = self._frame.json()
+            response = event.get("response") if isinstance(event, dict) else None
+            return isinstance(response, dict) and has_hosted_output(
+                response.get("output")
+            )
+        return False
+
+
+async def _drain_sse(stream: AsyncStream) -> None:
+    """Finish a successful SSE response while its HTTP connection can be reused."""
+    response = stream.response
+    if response.http_version in ("HTTP/1.0", "HTTP/1.1") and any(
+        token.lower() == "close"
+        for token in response.headers.get_list("connection", split_commas=True)
+    ):
+        return
+    if isinstance(stream, _CodexSSEStream):
+        stream.draining = True
+    with suppress(Exception):
+        async with asyncio.timeout(0.1):
+            async for _ in stream:
+                pass
+
+
+async def _finish_sse(stream: Any, *, completed: bool) -> None:
+    """Preserve cancellation across both the SDK drain and explicit close."""
+    task = asyncio.current_task()
+    pending = task.cancelling() if task else 0
+    try:
+        if completed and isinstance(stream, AsyncStream):
+            await _drain_sse(stream)
+    finally:
+        # Teardown must not replace a completed answer or the original error.
+        with suppress(httpx.TransportError, OSError):
+            await stream.close()
+    # The SDK closes the response in a finally block. A close error there can
+    # replace CancelledError. The timeout has removed its own cancellation by
+    # this point, so only propagate a new cancellation from the caller.
+    if task and task.cancelling() > pending:
+        raise asyncio.CancelledError
 
 
 def _session_scope(session_id: Any, conversation_id: Any) -> bytes | None:
@@ -319,7 +369,13 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         )
 
     @staticmethod
-    async def _create_sse(client: Any, body: dict, headers: dict) -> AsyncStream:
+    async def _create_sse(
+        client: Any,
+        body: dict,
+        headers: dict,
+        *,
+        stream_cls: type[AsyncStream] = _CodexSSEStream[object],
+    ) -> AsyncStream:
         # Use the SDK's SSE framing, error mapping and transport. The common
         # consumer already reads dictionaries, so avoid constructing hundreds
         # of generated event models when the server flushes a burst of deltas.
@@ -329,7 +385,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             body=body,
             options={"headers": headers},
             stream=True,
-            stream_cls=_CodexSSEStream,
+            stream_cls=stream_cls,
         )
 
     async def terminate(self) -> None:
@@ -681,22 +737,19 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             stream = await self._create_sse(
                 request_client, deepcopy(body), session_headers
             )
+            completed = False
             try:
                 yield stream
-                # HTTP/1.1 is reusable only after the SDK reaches EOF. Bound
-                # this wait after the terminal event, never between deltas.
-                if isinstance(stream, AsyncStream):
-                    if isinstance(stream, _CodexSSEStream):
-                        stream.draining = True
-                    with suppress(Exception):
-                        async with asyncio.timeout(0.1):
-                            async for _ in stream:
-                                pass
+                completed = True
+            except APIError:
+                if (
+                    isinstance(stream, _CodexSSEStream)
+                    and stream.error_has_hosted_output()
+                ):
+                    mark_exposed()
+                raise
             finally:
-                # A transport error on teardown must not replace a completed
-                # answer, cancellation, or the original failure of this attempt.
-                with suppress(httpx.TransportError, OSError):
-                    await stream.close()
+                await _finish_sse(stream, completed=completed)
 
         async def open_attempt(stack: AsyncExitStack):
             nonlocal attempts

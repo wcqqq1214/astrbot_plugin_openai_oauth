@@ -426,6 +426,55 @@ class WebSocketTests(RoutingFixture):
                 await self.ask(attempts=1)
             self.assertEqual(oauth.classify_codex_error(caught.exception), "temporary")
 
+    async def test_hosted_snapshot_precedes_socket_retry_and_http_fallback(self):
+        with patch.object(provider_module.asyncio, "sleep", return_value=None):
+            for status, code in ((503, "server_error"), (413, "payload_too_large")):
+                with self.subTest(status=status):
+                    self.replies = [
+                        [
+                            {
+                                "type": "response.failed",
+                                "status": status,
+                                "response": {
+                                    "status": "failed",
+                                    "output": [
+                                        {
+                                            "type": "image_generation_call",
+                                            "status": "completed",
+                                        }
+                                    ],
+                                    "error": {"code": code},
+                                },
+                            }
+                        ]
+                    ]
+                    before = len(self.messages)
+                    self.assert_interrupted_stream(
+                        await self.public(request_max_retries=2)
+                    )
+                    self.assertEqual(len(self.messages), before + 1)
+                    self.assertFalse(self.requests)
+
+    async def test_hosted_socket_error_snapshot_still_cools_exhausted_account(self):
+        await self.registry.edit("local", routing_mode="auto")
+        self.replies = [
+            [
+                {
+                    "type": "error",
+                    "status": 429,
+                    "response": {
+                        "output": [{"type": "web_search_call", "status": "completed"}],
+                        "error": {"code": "usage_limit_reached"},
+                    },
+                }
+            ]
+        ]
+        self.assert_interrupted_stream(await self.public(request_max_retries=4))
+        self.assertEqual(len(self.messages), 1)
+        self.assertFalse(self.requests)
+        self.usage.assert_awaited_once()
+        self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
+
     async def test_unknown_and_explicit_client_errors_do_not_retry(self):
         for error in (
             {

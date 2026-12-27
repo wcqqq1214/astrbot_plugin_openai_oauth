@@ -36,15 +36,22 @@ class EmptyImageFollowupError(EmptyModelOutputError):
     """An image was delivered, but its requested text is still missing."""
 
 
+def _hosted_call(item: Any) -> bool:
+    # AstrBot runs local functions only after final delivery. Hosted tools can
+    # already have executed when the first evidence arrives in a snapshot.
+    kind = item.get("type") if isinstance(item, dict) else getattr(item, "type", None)
+    return isinstance(kind, str) and kind != "function_call" and kind.endswith("_call")
+
+
+def has_hosted_output(output: Any) -> bool:
+    return isinstance(output, (list, tuple)) and any(_hosted_call(i) for i in output)
+
+
 def _may_have_side_effects(kind: str, event: Any, field: Callable) -> bool:
     if kind in ("response.output_text.delta", "response.refusal.delta"):
         return bool(field(event, "delta"))
     if kind in ("response.output_item.added", "response.output_item.done"):
-        item = field(field(event, "item"), "type")
-        # Local functions are executed by AstrBot only after final delivery.
-        return (
-            isinstance(item, str) and item != "function_call" and item.endswith("_call")
-        )
+        return _hosted_call(field(event, "item"))
     return isinstance(kind, str) and "_call." in kind
 
 
@@ -170,6 +177,10 @@ class CodexStreamMixin:
                 on_exposed()
             event_response = self._field(event, "response")
             if event_response is not None:
+                if on_exposed is not None and has_hosted_output(
+                    self._field(event_response, "output")
+                ):
+                    on_exposed()
                 response_id = self._field(event_response, "id", response_id)
                 snapshot = self._extract_response_usage(event_response)
                 if snapshot is not None:
@@ -185,8 +196,12 @@ class CodexStreamMixin:
                 continue
 
             if event_type == "error":
-                code = self._field(event, "code", "stream_error")
-                error_obj = self._field(event, "error")
+                error_obj = self._field(event, "error") or self._field(
+                    event_response, "error"
+                )
+                code = self._field(event, "code") or self._field(
+                    error_obj, "code", "stream_error"
+                )
                 raise StreamEventError(
                     "Responses API stream failed.",
                     code=code,

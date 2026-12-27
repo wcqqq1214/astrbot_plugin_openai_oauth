@@ -15,6 +15,7 @@ from urllib.request import getproxies, proxy_bypass
 
 import aiohttp
 
+from .codex_stream import has_hosted_output
 from .continuation import Continuation, digest
 from .oauth import CODEX_BASE
 
@@ -249,6 +250,10 @@ class SocketStream:
             raise StreamInterrupted("Mismatched Codex continuation model.")
         if kind in ("error", "response.failed"):
             self._check_error_identity(event, response)
+            # Let the common consumer account for an executed tool and quota
+            # before any status-based continuation or transport fallback.
+            if has_hosted_output(response.get("output")):
+                return event
             error = event.get("error") or response.get("error") or event
             code = error.get("code") if isinstance(error, dict) else None
             if (
