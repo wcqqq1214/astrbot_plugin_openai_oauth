@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
+import logging
 import os
 import ssl
 import sys
@@ -62,6 +64,21 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
 
         app = web.Application()
         app.router.add_post("/responses", handle)
+
+        async def handle_models(req):
+            self.seen.append((req.transport, req.headers.copy()))
+            return web.json_response(
+                {
+                    "models": [
+                        {
+                            "slug": "test",
+                            "service_tiers": [{"id": "priority"}],
+                        }
+                    ]
+                }
+            )
+
+        app.router.add_get("/models", handle_models)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         self.addAsyncCleanup(runner.cleanup)
@@ -450,6 +467,146 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(CredentialSourceError):
                     await self.send(self.b)
         self.assertTrue(client.is_closed)
+
+    async def test_oauth_proxy_client_never_logs_proxy_credentials(self):
+        records = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = Capture()
+        targets = [logging.getLogger(), logging.getLogger("astrbot")]
+        for log in targets:
+            log.addHandler(handler)
+        try:
+            client = adapter.oauth.create_proxy_client(
+                "OpenAI Codex", "http://alice:supersecret@127.0.0.1:8080"
+            )
+            await client.aclose()
+        finally:
+            for log in targets:
+                log.removeHandler(handler)
+        joined = "\n".join(records)
+        self.assertNotIn("supersecret", joined)
+        self.assertNotIn("alice", joined)
+
+    async def test_refresh_toctou_retires_mid_refresh_old_route_and_keeps_new_route(
+        self,
+    ):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_refresh(creds, _proxy):
+            entered.set()
+            await release.wait()
+            return {**creds, "access_token": "rotated", "refresh_token": "fresh"}
+
+        self.coordinator.update_refresh_credentials(slow_refresh)
+        refresh_task = asyncio.create_task(
+            self.coordinator.get_snapshot("one", force_refresh=True)
+        )
+        await entered.wait()
+        # Pool was empty when refresh started; a request now creates an old-token route.
+        old_conn, _ = await self.send(self.a)
+        old_client = self.clients[-1]
+        self.assertFalse(old_client.is_closed)
+        release.set()
+        await refresh_task
+        self.assertTrue(old_client.is_closed)
+        new_conn, headers = await self.send(self.b)
+        self.assertIsNot(new_conn, old_conn)
+        self.assertEqual(headers["authorization"], "Bearer rotated")
+
+    async def test_local_non_expired_login_replacement_invalidates_idle_transport(self):
+        store = SimpleNamespace(login=SimpleNamespace(credentials=self.creds))
+        store.read = lambda **_: store.login
+        self.conf["provider_sources"][0]["credential_mode"] = adapter.LOCAL
+        self.coordinator.local_store = store
+        first, _ = await self.send(self.a)
+        self.assertFalse(self.clients[-1].is_closed)
+        store.login = SimpleNamespace(
+            credentials={
+                **self.creds,
+                "account_id": "account-2",
+                "access_token": "replaced-fresh-token",
+            }
+        )
+        snap = await self.coordinator.get_snapshot("one")
+        self.assertEqual(snap.access_token, "replaced-fresh-token")
+        self.assertTrue(self.clients[-1].is_closed)
+        second, headers = await self.send(self.b)
+        self.assertIsNot(second, first)
+        self.assertEqual(headers["authorization"], "Bearer replaced-fresh-token")
+
+    async def test_concurrent_refresh_during_pre_dispatch_recovers_seamlessly(self):
+        self.conf["provider_sources"][0]["oauth_service_tier"] = "priority"
+        original_resolve = self.a._resolve_service_tier
+        refreshed = False
+
+        async def resolve_with_refresh(coordinator, snapshot, model):
+            nonlocal refreshed
+            if not refreshed:
+                refreshed = True
+                await coordinator.get_snapshot("one", force_refresh=True)
+
+        self.a._resolve_service_tier = resolve_with_refresh
+        try:
+            items = [
+                item
+                async for item in self.a._stream_from_source(
+                    "one",
+                    {"model": "test", "input": []},
+                    None,
+                    request_max_retries=1,
+                )
+            ]
+        finally:
+            self.a._resolve_service_tier = original_resolve
+        self.assertTrue(any(item.completion_text == "ok" for item in items))
+        self.assertEqual(self.seen[-1][1]["authorization"], "Bearer rotated")
+
+    async def test_gc_provider_without_terminate_unpins_shared_wire(self):
+        ephemeral = adapter.ProviderOpenAICodex(
+            {
+                "id": "ephemeral",
+                "model": "test",
+                "type": "OpenAI Subscribe",
+                "provider_source_id": "one",
+                "key": "",
+                "timeout": 20,
+                "custom_headers": {"X-Model": "ephemeral"},
+            },
+            {},
+        )
+        ephemeral.client.base_url = self.base
+        await self.send(ephemeral)
+        await self.send(self.a)
+        ephemeral_client = self.clients[0]
+        await ephemeral.client.close()
+        del ephemeral
+        gc.collect()
+        await asyncio.sleep(0)
+        await self.a.terminate()
+        await self.b.terminate()
+        self.assertTrue(ephemeral_client.is_closed)
+        self.assertFalse(self.coordinator.http_transports.clients)
+
+    async def test_model_catalog_and_inference_share_one_http_connection(self):
+        self.conf["provider_sources"][0]["oauth_service_tier"] = "priority"
+        adapter.oauth._catalog_service_tiers.clear()
+        adapter.oauth._catalog_fetch_failed_until.clear()
+        with patch.object(adapter.oauth, "CODEX_MODELS_URL", f"{self.base}/models"):
+            models = await self.a.get_models()
+            self.assertEqual(models, ["test"])
+            await self.send(self.b)
+            # Clear cache and also verify service_tier catalog probe shares connection.
+            adapter.oauth._catalog_service_tiers.clear()
+            snap = await self.coordinator.get_snapshot("one")
+            tier = await self.a._resolve_service_tier(self.coordinator, snap, "test")
+            self.assertEqual(tier, "priority")
+            await self.send(self.a)
+        self.assertEqual(len({s for s, _ in self.seen}), 1)
 
 
 if __name__ == "__main__":

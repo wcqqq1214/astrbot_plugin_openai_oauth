@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
+import weakref
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
 from copy import deepcopy
@@ -52,8 +53,10 @@ from .codex_socket import (
     ContinuationMiss,
     SocketPool,
     SocketRoute,
+    SocketStatusError,
     StreamInterrupted,
     UnsupportedSocketRequest,
+    resolve_proxy,
     tls_context,
 )
 from .codex_stream import CodexStreamMixin, EmptyImageFollowupError, has_hosted_output
@@ -72,6 +75,7 @@ from .credential_store import (
     ServiceTierUnsupportedError,
     parse_credentials,
 )
+from .local_codex import login_tag
 from .oauth import (
     CODEX_BASE,
     CODEX_FALLBACK_MODELS,
@@ -119,15 +123,14 @@ class _CodexSSEStream[T](AsyncStream[T]):
                 yield frame
                 self._frame = None
 
-    def hosted_error_event(self) -> dict | None:
+    def error_event(self) -> dict | None:
         # A top-level error makes the SDK raise before yielding. APIError.body
-        # omits sibling fields, so re-read just that frame on the error path.
+        # omits sibling fields, so re-read just that suspended error frame.
         if self._frame is None:
             return None
         with suppress(ValueError):
             event = self._frame.json()
-            response = event.get("response") if isinstance(event, dict) else None
-            if isinstance(response, dict) and has_hosted_output(response.get("output")):
+            if isinstance(event, dict) and event.get("error"):
                 return event
         return None
 
@@ -231,7 +234,20 @@ class _BorrowedTransport(httpx.AsyncBaseTransport):
 
 
 def _borrow_http_client(router: httpx.AsyncClient) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=_BorrowedTransport(router))
+    return httpx.AsyncClient(transport=_BorrowedTransport(router), trust_env=False)
+
+
+def _clone_request_payload(payloads: dict[str, Any]) -> dict[str, Any]:
+    """Copy only top-level request containers that Codex shaping mutates."""
+    cloned = dict(payloads)
+    for key in ("input", "tools", "include"):
+        value = cloned.get(key)
+        if isinstance(value, list):
+            cloned[key] = list(value)
+    reasoning = cloned.get("reasoning")
+    if isinstance(reasoning, dict):
+        cloned["reasoning"] = dict(reasoning)
+    return cloned
 
 
 def _attempt_limit(request_max_retries: int | None) -> int:
@@ -388,7 +404,27 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         pool = self.__dict__.get("_sockets")
         if pool is None:
             pool = self.__dict__["_sockets"] = SocketPool()
+            self.__dict__["_socket_finalizer"] = weakref.finalize(
+                self, pool.schedule_close
+            )
         return pool
+
+    @property
+    def _image_cache(self) -> image_input.ImageResizeCache:
+        cache = self.__dict__.get("_resized_images")
+        if cache is None:
+            cache = self.__dict__["_resized_images"] = image_input.ImageResizeCache()
+        return cache
+
+    def _can_share_catalog_http(self) -> bool:
+        factory = getattr(
+            self._create_http_client, "__func__", self._create_http_client
+        )
+        return (
+            not getattr(self, "_terminated", False)
+            and factory is ProviderOpenAICodex._default_http_factory
+            and oauth.create_proxy_client is oauth._default_proxy_client
+        )
 
     def _create_http_client(self, provider_config: dict) -> httpx.AsyncClient:
         # Keep the framework's trust roots, SDK module and proxy semantics.
@@ -428,6 +464,13 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
 
     async def terminate(self) -> None:
         self._terminated = True
+        for name in ("_http_finalizer", "_socket_finalizer"):
+            finalizer = self.__dict__.pop(name, None)
+            if finalizer is not None:
+                finalizer.detach()
+        cache = self.__dict__.get("_resized_images")
+        if cache is not None:
+            cache.clear()
         async with AsyncExitStack() as closing:
             closing.push_async_callback(super().terminate)
             closing.push_async_callback(self._transport_pool.release, self._http_owner)
@@ -476,6 +519,8 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         registry = getattr(coordinator, "http_transports", None)
         if not isinstance(registry, TransportPool):
             registry = None
+        if hasattr(coordinator, "register_socket_pool"):
+            coordinator.register_socket_pool(self._socket_pool)
         factory = getattr(
             self._create_http_client, "__func__", self._create_http_client
         )
@@ -488,8 +533,15 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         setup = (registry, factory, shared)
         if getattr(self, "_http_setup", None) != setup:
             previous = self.__dict__.get("_transports")
+            prior_finalizer = self.__dict__.pop("_http_finalizer", None)
+            if prior_finalizer is not None:
+                prior_finalizer.detach()
             self._http_setup = setup
-            self._transports = registry or TransportPool()
+            pool = registry or TransportPool()
+            self._transports = pool
+            self.__dict__["_http_finalizer"] = weakref.finalize(
+                self, pool.drop_owner, self._http_owner
+            )
             if previous is not None:
                 await previous.release(self._http_owner)
                 if (
@@ -500,7 +552,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                     raise CredentialSourceError(
                         "The Provider changed during acquisition."
                     )
-        if registry is not None:
+        if hasattr(coordinator, "providers") and hasattr(coordinator, "read_snapshot"):
             coordinator.providers.ensure_enabled(snapshot.source_id)
             if not snapshot.access_token or not _same_login(
                 coordinator.read_snapshot(snapshot.source_id), snapshot
@@ -581,7 +633,10 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         if snapshot.account_id:
             headers["chatgpt-account-id"] = snapshot.account_id
         proxy = settings["proxy"]
-        self._socket_pool.bind(snapshot.source_id, _owner(snapshot, proxy))
+        tag = login_tag(snapshot)
+        self._socket_pool.bind(
+            snapshot.source_id, _owner(snapshot, resolve_proxy(proxy)), tag=tag
+        )
         try:
             async with self._transport_pool.lease(
                 snapshot.source_id,
@@ -591,6 +646,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 ),
                 owner=self._http_owner,
                 borrow=_borrow_http_client if shared else None,
+                tag=tag,
             ) as transport:
                 if getattr(self, "_terminated", False):
                     raise CredentialSourceError("The Provider is no longer active.")
@@ -698,7 +754,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         """Stream one request shaped for the Codex backend, retrying only
         temporary failures that happen before any output. The final response is
         built by ``CodexStreamMixin`` from the stream's completed output items."""
-        payloads = deepcopy(payloads)
+        payloads = _clone_request_payload(payloads)
         image_only_completion = image_generation.delivered_image_only(payloads["input"])
         extra_body: dict[str, Any] = {}
         custom_extra_body = self.provider_config.get("custom_extra_body", {})
@@ -813,9 +869,10 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             proxy = runtime.get_coordinator().source_settings(snapshot.source_id)[
                 "proxy"
             ]
+            resolved_ws_proxy = resolve_proxy(proxy)
             route = SocketRoute.create(
                 source=snapshot.source_id,
-                owner=_owner(snapshot, proxy),
+                owner=_owner(snapshot, resolved_ws_proxy),
                 session=session_scope,
                 model=self._effective_model(payloads),
                 token=snapshot.access_token,
@@ -824,6 +881,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 timeout=self.timeout,
                 auto=mode == "auto",
                 incremental=incremental,
+                tag=login_tag(snapshot),
             )
 
         @asynccontextmanager
@@ -835,9 +893,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         return
                 if validate:
                     validate()
-            stream = await self._create_sse(
-                request_client, deepcopy(body), session_headers
-            )
+            stream = await self._create_sse(request_client, dict(body), session_headers)
             reader = asyncio.current_task()
             pending = reader.cancelling() if reader else 0
             completed = False
@@ -865,11 +921,27 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 )
                 if isinstance(masked, asyncio.CancelledError):
                     raise masked from None
-                if isinstance(stream, _CodexSSEStream) and (
-                    event := stream.hosted_error_event()
-                ):
-                    mark_exposed()
-                    raise self._stream_failure(event, event["response"]) from None
+                api_error = (
+                    exc
+                    if isinstance(exc, APIError)
+                    else masked
+                    if isinstance(masked, APIError)
+                    else None
+                )
+                if api_error is not None and isinstance(stream, _CodexSSEStream):
+                    event = stream.error_event()
+                    if event is not None:
+                        response = event.get("response")
+                        hosted = isinstance(response, dict) and has_hosted_output(
+                            response.get("output")
+                        )
+                        if hosted:
+                            mark_exposed()
+                        if hosted or any(
+                            event.get(k) is not None
+                            for k in ("status", "status_code", "code", "param")
+                        ):
+                            raise self._stream_failure(event, response) from None
                 if isinstance(masked, APIError):
                     raise masked from None
                 raise
@@ -953,6 +1025,19 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 yield response
                 return
             except Exception as exc:
+                if (
+                    isinstance(exc, SocketStatusError)
+                    and exc.headers is not None
+                    and on_rate_limits is not None
+                ):
+                    windows = oauth.parse_rate_limit_headers(exc.headers)
+                    if windows:
+                        on_rate_limits(windows)
+                if isinstance(exc, EmptyImageFollowupError) or (
+                    isinstance(exc, RuntimeError)
+                    and "rejected by the provider content filter" in str(exc)
+                ):
+                    raise
                 if exposed and not emitted_response:
                     # A hosted action or a delivered preview forbids replay.
                     # Still retire an exhausted account for future requests.
@@ -998,6 +1083,32 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             )
             await asyncio.sleep(delay)
 
+    async def _fetch_models_for_snapshot(
+        self, snapshot: CredentialSnapshot, settings: dict[str, str]
+    ) -> list[str]:
+        originator = settings["originator"] or DEFAULT_ORIGINATOR
+        user_agent = oauth.resolve_user_agent(settings["user_agent"])
+        if (
+            self._can_share_catalog_http()
+            and oauth.fetch_models is oauth._default_fetch_models
+        ):
+            async with self.source_transport(snapshot) as (transport, _):
+                return await oauth.fetch_models(
+                    snapshot.access_token,
+                    snapshot.account_id,
+                    settings["proxy"],
+                    originator,
+                    user_agent,
+                    http_client=transport,
+                )
+        return await oauth.fetch_models(
+            snapshot.access_token,
+            snapshot.account_id,
+            settings["proxy"],
+            originator,
+            user_agent,
+        )
+
     async def get_models(self) -> list[str]:
         try:
             coordinator = runtime.get_coordinator()
@@ -1005,26 +1116,14 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             settings = coordinator.source_settings(source_id)
             snapshot = await coordinator.get_snapshot(source_id)
             try:
-                models = await oauth.fetch_models(
-                    snapshot.access_token,
-                    snapshot.account_id,
-                    settings["proxy"],
-                    settings["originator"] or DEFAULT_ORIGINATOR,
-                    oauth.resolve_user_agent(settings["user_agent"]),
-                )
+                models = await self._fetch_models_for_snapshot(snapshot, settings)
             except CredentialExpiredError:
                 snapshot = await coordinator.get_snapshot(
                     source_id,
                     force_refresh=True,
                     check_cooldown=False,
                 )
-                models = await oauth.fetch_models(
-                    snapshot.access_token,
-                    snapshot.account_id,
-                    settings["proxy"],
-                    settings["originator"] or DEFAULT_ORIGINATOR,
-                    oauth.resolve_user_agent(settings["user_agent"]),
-                )
+                models = await self._fetch_models_for_snapshot(snapshot, settings)
             if models:
                 return models
             logger.warning("OpenAI Codex model catalog contained no model IDs.")
@@ -1222,6 +1321,11 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             settings["proxy"] or None,
             settings["originator"] or DEFAULT_ORIGINATOR,
             oauth.resolve_user_agent(settings["user_agent"]),
+            transport_factory=(
+                (lambda: self.source_transport(snapshot))
+                if self._can_share_catalog_http()
+                else None
+            ),
         )
         if supported is None or preferred_tier in supported:
             return preferred_tier
@@ -1244,8 +1348,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
     ) -> AsyncGenerator[LLMResponse, None]:
         coordinator = runtime.get_coordinator()
         retry_after_credential_error = True
+        refresh_reacquires = 0
         emitted_chunk = False
-        base_payloads = deepcopy(payloads)
+        base_payloads = _clone_request_payload(payloads)
         selected_identity: str | None = None
 
         def validate():
@@ -1269,14 +1374,19 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 )
 
         def guard():
+            nonlocal dispatched
             validate()
+            dispatched = True
             if budget is not None:
                 budget.consume()
 
         while True:
+            dispatched = False
+            binding: object | None = None
             coordinator.ensure_inference_available(source_id)
             snapshot = await coordinator.get_snapshot(source_id)
             coordinator.ensure_inference_available(source_id)
+            initial_proxy = coordinator.source_settings(source_id)["proxy"]
             effective_model = self._effective_model(base_payloads)
             service_tier = await self._resolve_service_tier(
                 coordinator, snapshot, effective_model
@@ -1309,7 +1419,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                     aclosing(
                         self._query_stream(
                             request_client,
-                            deepcopy(base_payloads),
+                            _clone_request_payload(base_payloads),
                             tools,
                             request_max_retries=request_max_retries,
                             session_effort=session_effort,
@@ -1341,6 +1451,31 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         yield response
                 return
             except Exception as exc:
+                if (
+                    isinstance(exc, CredentialSourceError)
+                    and not dispatched
+                    and not emitted_chunk
+                    and refresh_reacquires < 2
+                    and not getattr(self, "_terminated", False)
+                    and runtime.get_coordinator() is coordinator
+                    and not self._transport_pool.closed
+                ):
+                    try:
+                        current = coordinator.ensure_inference_available(source_id)
+                        current_proxy = coordinator.source_settings(source_id)["proxy"]
+                    except CredentialError:
+                        current = None
+                        current_proxy = None
+                    if (
+                        current is not None
+                        and current_proxy == initial_proxy
+                        and current.credential_origin == snapshot.credential_origin
+                        and bool(current.account_id)
+                        and current.account_id == snapshot.account_id
+                        and not _same_login(current, snapshot)
+                    ):
+                        refresh_reacquires += 1
+                        continue
                 error_kind = oauth.classify_codex_error(exc)
                 if error_kind == "usage_limit":
                     cooldown_error = await self._subscription_cooldown_error(snapshot)
@@ -1477,7 +1612,10 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 final._codex_image_account = invocation.account
                 yield final
                 return
-        await image_input.resize_input_images(payloads["input"])
+        session_scope = _session_scope(session_id, conversation_id)
+        await image_input.resize_input_images(
+            payloads["input"], cache=self._image_cache, scope=session_scope
+        )
         if (func_tool and not func_tool.empty()) or (
             runtime.native_web_search_enabled() and tool_choice != "auto"
         ):
@@ -1497,7 +1635,6 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             else None
         )
         emitted = False
-        session_scope = _session_scope(session_id, conversation_id)
         try:
             async with aclosing(
                 self._stream_with_current_credentials(

@@ -47,6 +47,10 @@ def has_hosted_output(output: Any) -> bool:
     return isinstance(output, (list, tuple)) and any(_hosted_call(i) for i in output)
 
 
+def _int_index(value: Any, default: int = 0) -> int:
+    return value if type(value) is int else default
+
+
 def _may_have_side_effects(kind: str, event: Any, field: Callable) -> bool:
     if kind in ("response.output_text.delta", "response.refusal.delta"):
         return bool(field(event, "delta"))
@@ -165,9 +169,11 @@ class CodexStreamMixin:
         text_parts: list[str] = []
         # Deltas are fragments of one text; a new item or summary part starts
         # a new segment, matching how complete responses separate them.
-        reasoning_parts: list[str] = []
+        reasoning_parts: list[list[str]] = []
         reasoning_segment: tuple[Any, Any, Any] | None = None
         function_calls: list[dict] = []
+        function_calls_by_id: dict[str, dict] = {}
+        duplicate_call_ids: set[str] = set()
         observers = getattr(tools, "_oauth_observers", None)
         watching: dict[str, tuple[object, _ArgumentObserver]] = {}
         output_items: dict[int, Any] = {}
@@ -232,20 +238,21 @@ class CodexStreamMixin:
             if event_type in {"response.output_text.delta", "response.refusal.delta"}:
                 delta = self._field(event, "delta", "")
                 if delta:
+                    text_delta = str(delta)
                     if attempt is not None:
                         attempt.mark_first_token()
                     if texts is not None:
                         key = (
-                            self._field(event, "output_index", 0),
-                            self._field(event, "content_index", 0),
+                            _int_index(self._field(event, "output_index", 0)),
+                            _int_index(self._field(event, "content_index", 0)),
                         )
-                        texts[key].text += str(delta)
-                    text_parts.append(str(delta))
+                        texts[key].append(text_delta)
+                    text_parts.append(text_delta)
                     if bot is not None:
                         continue
                     yield LLMResponse(
                         "assistant",
-                        result_chain=MessageChain(chain=[Comp.Plain(str(delta))]),
+                        result_chain=MessageChain(chain=[Comp.Plain(text_delta)]),
                         is_chunk=True,
                         id=response_id,
                     )
@@ -257,6 +264,7 @@ class CodexStreamMixin:
             }:
                 delta = self._field(event, "delta", "")
                 if delta:
+                    reasoning_delta = str(delta)
                     if attempt is not None:
                         attempt.mark_first_token()
                     segment = (
@@ -265,12 +273,12 @@ class CodexStreamMixin:
                         self._field(event, "content_index"),
                     )
                     if not reasoning_parts or segment != reasoning_segment:
-                        reasoning_parts.append("")
+                        reasoning_parts.append([])
                         reasoning_segment = segment
-                    reasoning_parts[-1] += str(delta)
+                    reasoning_parts[-1].append(reasoning_delta)
                     yield LLMResponse(
                         "assistant",
-                        reasoning_content=str(delta),
+                        reasoning_content=reasoning_delta,
                         is_chunk=True,
                         id=response_id,
                     )
@@ -278,8 +286,8 @@ class CodexStreamMixin:
 
             if event_type == "response.output_text.annotation.added":
                 key = (
-                    self._field(event, "output_index", 0),
-                    self._field(event, "content_index", 0),
+                    _int_index(self._field(event, "output_index", 0)),
+                    _int_index(self._field(event, "content_index", 0)),
                 )
                 self._collect_url_citations(
                     [self._field(event, "annotation")],
@@ -292,8 +300,8 @@ class CodexStreamMixin:
             if event_type == "response.content_part.done":
                 collect_parts(
                     [self._field(event, "part")],
-                    self._field(event, "output_index"),
-                    self._field(event, "content_index"),
+                    _int_index(self._field(event, "output_index", 0)),
+                    _int_index(self._field(event, "content_index", 0)),
                 )
                 continue
 
@@ -315,16 +323,20 @@ class CodexStreamMixin:
                     arguments = self._field(item, "arguments", "")
                     if isinstance(arguments, dict):
                         arguments = json.dumps(arguments, ensure_ascii=False)
-                    function_calls.append(
-                        {
-                            "item_id": self._field(item, "id"),
-                            "call_id": str(self._field(item, "call_id", "") or ""),
-                            "name": str(self._field(item, "name", "") or ""),
-                            "arguments": str(arguments or ""),
-                        }
-                    )
-                    call = function_calls[-1]
+                    initial_args = str(arguments or "")
+                    call = {
+                        "item_id": self._field(item, "id"),
+                        "call_id": str(self._field(item, "call_id", "") or ""),
+                        "name": str(self._field(item, "name", "") or ""),
+                        "arguments": [initial_args] if initial_args else [],
+                    }
+                    function_calls.append(call)
                     item_id = call["item_id"]
+                    if isinstance(item_id, str) and item_id:
+                        if item_id in function_calls_by_id:
+                            duplicate_call_ids.add(item_id)
+                        else:
+                            function_calls_by_id[item_id] = call
                     if (
                         isinstance(observers, dict)
                         and isinstance(item_id, str)
@@ -337,8 +349,7 @@ class CodexStreamMixin:
                             and observer.tool is tools.get_tool(call["name"])
                             and observer.tool.active
                             and not call["arguments"]
-                            and sum(c["item_id"] == item_id for c in function_calls)
-                            == 1
+                            and item_id not in duplicate_call_ids
                         ):
                             watching[item_id] = (object(), observer)
                         else:
@@ -355,13 +366,21 @@ class CodexStreamMixin:
             if event_type == "response.function_call_arguments.delta":
                 # Parallel calls stream their arguments by item ID.
                 item_id = self._field(event, "item_id")
-                call = next(
-                    (c for c in function_calls if item_id and c["item_id"] == item_id),
-                    function_calls[-1] if function_calls else None,
+                call = (
+                    function_calls_by_id.get(item_id)
+                    if isinstance(item_id, str) and item_id
+                    else None
                 )
+                if call is None and item_id:
+                    call = next(
+                        (c for c in function_calls if c["item_id"] == item_id), None
+                    )
+                if call is None and function_calls:
+                    call = function_calls[-1]
                 if call is not None:
                     delta = str(self._field(event, "delta", "") or "")
-                    call["arguments"] += delta
+                    if delta:
+                        call["arguments"].append(delta)
                     if watching and (
                         not isinstance(item_id, str) or call["item_id"] != item_id
                     ):
@@ -452,7 +471,7 @@ class CodexStreamMixin:
                     final = self._assemble_streamed_response(
                         response_id,
                         text_parts,
-                        reasoning_parts,
+                        ["".join(part) for part in reasoning_parts],
                         function_calls,
                         usage=usage,
                     )
@@ -616,6 +635,8 @@ class CodexStreamMixin:
             llm_response.reasoning_content = "\n".join(reasoning_parts)
         for call in function_calls:
             arguments = call["arguments"]
+            if isinstance(arguments, list):
+                arguments = "".join(arguments)
             if isinstance(arguments, str):
                 try:
                     parsed = json.loads(arguments)

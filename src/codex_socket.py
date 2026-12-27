@@ -11,6 +11,7 @@ from contextvars import Context
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
 
 import aiohttp
@@ -18,6 +19,9 @@ import aiohttp
 from .codex_stream import has_hosted_output
 from .continuation import Continuation, digest
 from .oauth import CODEX_BASE
+
+_STDLIB_PROXY_BYPASS = proxy_bypass
+_UNSET = object()
 
 _URL = CODEX_BASE.replace("https://", "wss://", 1) + "/responses"
 _BETA = "responses_websockets=2026-02-06"
@@ -51,10 +55,11 @@ class SocketUnavailable(RuntimeError):
 class SocketStatusError(RuntimeError):
     """Preserve the status for existing credential and rate-limit handling."""
 
-    def __init__(self, status: int, body: dict | None = None):
+    def __init__(self, status: int, body: dict | None = None, headers: Any = None):
         super().__init__(f"Codex WebSocket request rejected (HTTP {status}).")
         self.status_code = status
         self.body = body
+        self.headers = headers
 
 
 class ContinuationMiss(RuntimeError):
@@ -73,6 +78,83 @@ class StreamInterrupted(RuntimeError):
     """Delivery is uncertain. Never retry an ambiguous send or partial response."""
 
 
+def _normalize_proxy_url(proxy: str) -> str:
+    value = proxy.strip()
+    if not value:
+        return ""
+    return value if "://" in value else f"http://{value}"
+
+
+def _host_matches_no_proxy(host: str, scheme: str, port: int, no_proxy: str) -> bool:
+    for raw in no_proxy.split(","):
+        entry = raw.strip().lower()
+        if not entry:
+            continue
+        if entry == "*":
+            return True
+        if "://" in entry:
+            parsed = urlsplit(entry)
+            if parsed.scheme and parsed.scheme != scheme:
+                continue
+            target_host = (parsed.hostname or "").lower()
+            try:
+                target_port = parsed.port
+            except ValueError:
+                continue
+            if not target_host:
+                continue
+            if target_port is not None and target_port != port:
+                continue
+            if host == target_host:
+                return True
+            continue
+        target_port = None
+        target_host = entry
+        if entry.startswith("["):
+            bracket = entry.find("]")
+            if bracket < 0:
+                continue
+            target_host = entry[1:bracket]
+            rest = entry[bracket + 1 :]
+            if rest.startswith(":"):
+                if not rest[1:].isdecimal():
+                    continue
+                target_port = int(rest[1:])
+        elif ":" in entry:
+            host_part, _, port_part = entry.rpartition(":")
+            if not port_part.isdecimal():
+                continue
+            target_host = host_part
+            target_port = int(port_part)
+        if target_port is not None and target_port != port:
+            continue
+        if target_host.startswith("."):
+            if host.endswith(target_host) and len(host) > len(target_host):
+                return True
+        elif host == target_host or host.endswith("." + target_host):
+            return True
+    return False
+
+
+def resolve_proxy(explicit: str = "") -> str:
+    """Resolve the WebSocket proxy using HTTPX-compatible HTTPS/NO_PROXY rules."""
+    if explicit:
+        return _normalize_proxy_url(explicit)
+    parsed = urlsplit(_URL)
+    host = (parsed.hostname or "chatgpt.com").lower()
+    port = parsed.port or 443
+    if proxy_bypass is not _STDLIB_PROXY_BYPASS and proxy_bypass(host):
+        return ""
+    env = getproxies()
+    no_proxy = env.get("no", "")
+    if no_proxy:
+        if _host_matches_no_proxy(host, "https", port, no_proxy):
+            return ""
+    elif proxy_bypass(host):
+        return ""
+    return _normalize_proxy_url(env.get("https") or env.get("all") or "")
+
+
 @dataclass(frozen=True, repr=False)
 class SocketRoute:
     source: str
@@ -80,9 +162,10 @@ class SocketRoute:
     scope: bytes | None
     headers: dict[str, str]
     proxy: str | None
-    timeout: float
+    timeout: float | None
     auto: bool
     incremental: bool
+    tag: object = None
 
     @classmethod
     def create(
@@ -95,15 +178,14 @@ class SocketRoute:
         token: str,
         headers: dict[str, str],
         proxy: str,
-        timeout: float,
+        timeout: float | None,
         auto: bool,
         incremental: bool,
+        tag: object = None,
     ) -> SocketRoute:
         # aiohttp resolves wss_proxy separately from the HTTPS proxy used by
         # httpx. Keep the HTTP route, including explicit proxy credentials.
-        if not proxy and not proxy_bypass("chatgpt.com"):
-            env = getproxies()
-            proxy = env.get("https") or env.get("all") or ""
+        proxy = resolve_proxy(proxy)
         clean = {
             k.lower(): v
             for k, v in headers.items()
@@ -119,7 +201,15 @@ class SocketRoute:
             else None
         )
         return cls(
-            source, owner, scope, clean, proxy or None, timeout, auto, incremental
+            source,
+            owner,
+            scope,
+            clean,
+            proxy or None,
+            timeout,
+            auto,
+            incremental,
+            tag=tag,
         )
 
 
@@ -144,6 +234,7 @@ class _Connection:
     ws: aiohttp.ClientWebSocketResponse
     opened: float
     max_bytes: int = _MAX_MESSAGE
+    tag: object = None
     previous: Continuation | None = None
     last_response_id: str | None = None
     pending: asyncio.Task | None = None
@@ -159,12 +250,12 @@ class _Connection:
             async with asyncio.timeout(1):
                 await self.ws.close()
 
-    async def receive(self, timeout: float) -> dict:
+    async def receive(self, timeout: float | None) -> dict:
         try:
             async with asyncio.timeout(timeout):
                 if self.pending is not None:
-                    read, self.pending = self.pending, None
-                    msg = await read
+                    msg = await self.pending
+                    self.pending = None
                 else:
                     msg = await self.ws.receive()
             if msg.type == aiohttp.WSMsgType.CLOSE and msg.data == 1009:
@@ -209,7 +300,7 @@ class SocketStream:
             (event.get("error"), "response_id"),
             (response.get("error"), "response_id"),
         ):
-            if not isinstance(obj, dict) or key not in obj:
+            if not isinstance(obj, dict) or obj.get(key) is None:
                 continue
             value = obj[key]
             if (
@@ -326,11 +417,13 @@ class SocketPool:
     def __init__(self):
         self._client: aiohttp.ClientSession | None = None
         self._owners: dict[str, bytes] = {}
+        self._tags: dict[str, object] = {}
         self._failures: dict[str, tuple[int, float]] = {}
         self._size_limits: dict[str, tuple[int, float]] = {}
         self._idle: dict[_Connection, asyncio.TimerHandle] = {}
         self._active: set[_Connection] = set()
         self._closing: set[asyncio.Task] = set()
+        self._cleanup_task: asyncio.Task | None = None
         self._closed = False
 
     def _drop(self, conn: _Connection) -> None:
@@ -345,21 +438,63 @@ class SocketPool:
         self._closing.add(task)
         task.add_done_callback(self._closing.discard, context=Context())
 
-    def bind(self, source: str, owner: bytes) -> None:
+    def bind(self, source: str, owner: bytes, *, tag: object = None) -> None:
         if self._owners.get(source) == owner:
+            self._tags[source] = tag
             return
         self._owners[source] = owner
+        self._tags[source] = tag
         self._failures.pop(source, None)
         self._size_limits.pop(source, None)
         for conn in list(self._idle):
             if conn.source == source:
                 self._drop(conn)
 
+    def invalidate(self, source: str, *, keep_tag: object = _UNSET) -> None:
+        """Drop idle sockets and cached limits/cooldowns for a source."""
+        if keep_tag is not _UNSET and self._tags.get(source) == keep_tag:
+            for conn in list(self._idle):
+                if conn.source == source and conn.tag != keep_tag:
+                    self._drop(conn)
+            return
+        self._owners.pop(source, None)
+        self._tags.pop(source, None)
+        self._failures.pop(source, None)
+        self._size_limits.pop(source, None)
+        for conn in list(self._idle):
+            if conn.source == source and (keep_tag is _UNSET or conn.tag != keep_tag):
+                self._drop(conn)
+
+    def schedule_close(self) -> None:
+        """Best-effort close when a Provider is garbage-collected without terminate()."""
+        if self._closed or self._cleanup_task is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._closed = True
+            for timer in self._idle.values():
+                timer.cancel()
+            self._idle.clear()
+            return
+        if loop.is_closed():
+            self._closed = True
+            return
+        task = loop.create_task(self.close(), context=Context())
+        self._cleanup_task = task
+
+        def _done(finished: asyncio.Task) -> None:
+            if self._cleanup_task is finished:
+                self._cleanup_task = None
+
+        task.add_done_callback(_done, context=Context())
+
     async def close(self) -> None:
         self._closed = True
         for conn in list(self._idle):
             self._drop(conn)
-        pending = tuple(self._closing)
+        current = asyncio.current_task()
+        pending = tuple(t for t in self._closing if t is not current)
         await asyncio.gather(
             *(conn.close() for conn in self._active),
             *pending,
@@ -370,15 +505,19 @@ class SocketPool:
         if self._client is not None:
             await self._client.close()
         self._owners.clear()
+        self._tags.clear()
         self._failures.clear()
         self._size_limits.clear()
 
     def _failed(self, route: SocketRoute) -> None:
         if route.owner != self._owners.get(route.source):
             return
+        now = asyncio.get_running_loop().time()
         count, until = self._failures.get(route.source, (0, 0))
+        if until and now >= until:
+            count, until = 0, 0
         if count >= 1:
-            until = asyncio.get_running_loop().time() + _COOLDOWN
+            until = now + _COOLDOWN
         self._failures[route.source] = (count + 1, until)
 
     def _size_limit(self, source: str) -> int:
@@ -458,8 +597,13 @@ class SocketPool:
                 # slot belongs to another session. Bound descriptor use too.
                 connector=aiohttp.TCPConnector(limit=_MAX_CONNECTIONS + _MAX_IDLE),
             )
+        handshake_timeout = (
+            _MAX_HANDSHAKE
+            if route.timeout is None
+            else min(route.timeout, _MAX_HANDSHAKE)
+        )
         try:
-            async with asyncio.timeout(min(route.timeout, _MAX_HANDSHAKE)):
+            async with asyncio.timeout(handshake_timeout):
                 ws = await self._client.ws_connect(
                     _URL,
                     headers=route.headers,
@@ -468,9 +612,17 @@ class SocketPool:
                     heartbeat=30,
                     max_msg_size=_MAX_MESSAGE,
                 )
+        except aiohttp.ClientHttpProxyError as exc:
+            if exc.status == 407:
+                raise SocketStatusError(407, headers=exc.headers) from None
+            raise SocketUnavailable(
+                "Codex WebSocket proxy connection failed."
+            ) from None
         except aiohttp.WSServerHandshakeError as exc:
             if exc.status in (401, 407, 429):
-                raise SocketStatusError(exc.status) from None
+                raise SocketStatusError(exc.status, headers=exc.headers) from None
+            if not route.auto and exc.status in {408, 409, 500, 502, 503, 504, 529}:
+                raise SocketStatusError(exc.status, headers=exc.headers) from None
             raise SocketUnavailable("Codex WebSocket upgrade refused.") from None
         except (OSError, aiohttp.ClientError, ValueError):
             raise SocketUnavailable("Codex WebSocket handshake failed.") from None
@@ -489,6 +641,7 @@ class SocketPool:
             ws,
             asyncio.get_running_loop().time(),
             ceiling,
+            tag=route.tag,
         )
 
     @asynccontextmanager

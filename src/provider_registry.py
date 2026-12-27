@@ -545,7 +545,7 @@ class ProviderRegistry:
                 sources.append(source)
             await self._save(previous)
             self.coordinator.forget(source_id)
-            await self.coordinator.http_transports.invalidate(source_id)
+            await self.coordinator.invalidate_transports(source_id)
 
     async def edit(
         self,
@@ -655,4 +655,4 @@ class ProviderRegistry:
             if delete:
                 self.coordinator.forget(source_id)
             if delete or enabled is False:
-                await self.coordinator.http_transports.invalidate(source_id)
+                await self.coordinator.invalidate_transports(source_id)

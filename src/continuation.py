@@ -7,13 +7,75 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+_CALL_ID_LIMIT = 64
+
 
 def digest(value: Any) -> bytes:
     return hashlib.sha256(
         json.dumps(
-            value, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+            value,
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
         ).encode()
     ).digest()
+
+
+def _bound_call_id(call_id: str) -> str:
+    if len(call_id) <= _CALL_ID_LIMIT:
+        return call_id
+    return hashlib.sha256(call_id.strip().encode()).hexdigest()
+
+
+def _unique_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("Duplicate JSON object key")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value: str) -> Any:
+    raise ValueError(f"Unsupported JSON constant: {value}")
+
+
+def _canonical_tool_arguments(raw: str) -> str:
+    """Normalize valid duplicate-free JSON object arguments to compact form.
+
+    Preserves exact key order and int-vs-float distinction while rejecting
+    duplicate keys and non-finite numbers so AstrBot's dict round-trip matches
+    only when the replayed arguments are strictly equivalent.
+    """
+    try:
+        parsed = json.loads(
+            raw,
+            object_pairs_hook=_unique_object_pairs,
+            parse_constant=_reject_constant,
+        )
+    except (ValueError, RecursionError):
+        return raw
+    if not isinstance(parsed, dict):
+        return raw
+    return json.dumps(
+        parsed,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _normalize_input_item(item: Any) -> Any:
+    if (
+        isinstance(item, dict)
+        and item.get("type") == "function_call"
+        and isinstance(item.get("arguments"), str)
+    ):
+        canonical = _canonical_tool_arguments(item["arguments"])
+        if canonical != item["arguments"]:
+            return {**item, "arguments": canonical}
+    return item
 
 
 def _replay(item: dict) -> dict | None:
@@ -23,19 +85,28 @@ def _replay(item: dict) -> dict | None:
         return None
     clean = {k: v for k, v in item.items() if k not in ("id", "status")}
     if kind == "reasoning":
+        clean = {k: v for k, v in clean.items() if v is not None}
         if not clean.get("encrypted_content"):
             return None
         return clean
     if kind == "function_call":
+        clean = {k: v for k, v in clean.items() if v is not None}
+        if set(clean) != {"type", "name", "call_id", "arguments"}:
+            return None
         if not all(
             isinstance(clean.get(k), str) and clean[k]
             for k in ("name", "call_id", "arguments")
         ):
             return None
+        clean["call_id"] = _bound_call_id(clean["call_id"])
+        clean["arguments"] = _canonical_tool_arguments(clean["arguments"])
         return clean
     if kind != "message" or clean.get("role") != "assistant":
         return None
     if clean.pop("phase", None) not in (None, "final_answer"):
+        return None
+    clean = {k: v for k, v in clean.items() if v is not None}
+    if set(clean) - {"type", "role", "content"}:
         return None
     parts = clean.get("content")
     if not isinstance(parts, list) or len(parts) != 1 or not isinstance(parts[0], dict):
@@ -58,11 +129,12 @@ def _properties(body: dict) -> bytes:
 
 
 def _items(items: list) -> bytes:
-    # Mapping order within an item is immaterial. Serialized tool arguments and
-    # encrypted reasoning must still match byte for byte.
+    # Mapping order within an item is immaterial. Tool arguments only match
+    # across strict JSON object formatting equivalence (exact key order and types).
+    normalized = [_normalize_input_item(item) for item in items]
     return hashlib.sha256(
         json.dumps(
-            items, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+            normalized, sort_keys=True, ensure_ascii=False, separators=(",", ":")
         ).encode()
     ).digest()
 

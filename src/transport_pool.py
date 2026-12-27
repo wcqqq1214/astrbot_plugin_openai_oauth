@@ -10,6 +10,7 @@ from contextvars import Context
 from typing import Any
 
 _logger = logging.getLogger(__name__)
+_UNSET = object()
 
 
 class TransportRetired(RuntimeError):
@@ -36,9 +37,10 @@ class _Resource:
 
 
 class _Route(_Resource):
-    def __init__(self, fingerprint: object, transport: Any) -> None:
+    def __init__(self, fingerprint: object, transport: Any, tag: object = None) -> None:
         super().__init__(transport)
         self.fingerprint = fingerprint
+        self.tag = tag
         self.clients: dict[object, _Resource] = {}
 
     def retire(self, closing: list[Any]) -> None:
@@ -67,7 +69,45 @@ class TransportPool:
     def __init__(self) -> None:
         self._entries: dict[tuple[str, object | None], _Route] = {}
         self._closing: set[asyncio.Task[None]] = set()
+        self._orphan_closing: list[Any] = []
         self.closed = False
+
+    def _drain_orphans(self, closing: list[Any]) -> None:
+        if self._orphan_closing:
+            closing.extend(self._orphan_closing)
+            self._orphan_closing.clear()
+
+    def _detach_owner(self, owner: object, closing: list[Any]) -> None:
+        for key, route in list(self._entries.items()):
+            if key[1] is owner:
+                del self._entries[key]
+                route.retire(closing)
+                continue
+            member = route.clients.pop(owner, None)
+            if member is None:
+                continue
+            member.retire(closing)
+            if not route.clients:
+                del self._entries[key]
+                route.retire(closing)
+
+    def drop_owner(self, owner: object) -> None:
+        """Synchronously detach an owner whose Provider was garbage-collected."""
+        closing: list[Any] = []
+        self._detach_owner(owner, closing)
+        if not closing:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._orphan_closing.extend(closing)
+            return
+        if loop.is_closed():
+            self._orphan_closing.extend(closing)
+            return
+        task = loop.create_task(_close_all(closing), context=Context())
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard, context=Context())
 
     def generation(self, source_id: str) -> frozenset[_Route]:
         """Capture exactly the routes a pending refresh may invalidate."""
@@ -81,9 +121,18 @@ class TransportPool:
         """Return the active per-provider lease identity for pre-send checks."""
         private = self._entries.get((source_id, owner))
         route = private or self._entries.get((source_id, None))
-        if not route or (fingerprint is not None and route.fingerprint != fingerprint):
+        if (
+            not route
+            or route.client.is_closed
+            or (fingerprint is not None and route.fingerprint != fingerprint)
+        ):
             return None
-        return private or route.clients.get(owner)
+        if private is not None:
+            return private
+        member = route.clients.get(owner)
+        if member is None or member.client.is_closed:
+            return None
+        return member
 
     @property
     def clients(self) -> list[Any]:
@@ -108,6 +157,7 @@ class TransportPool:
         *,
         owner: object | None = None,
         borrow: Callable[[Any], Any] | None = None,
+        tag: object = None,
     ):
         if self.closed:
             raise TransportRetired("The HTTP transport pool has been shut down.")
@@ -115,9 +165,10 @@ class TransportPool:
             raise ValueError("A shared transport requires a provider owner.")
         key = (source_id, None if borrow is not None else owner)
         closing: list[Any] = []
+        self._drain_orphans(closing)
         route = self._entries.get(key)
         if route is None or route.fingerprint != fingerprint or route.client.is_closed:
-            replacement = _Route(fingerprint, create())
+            replacement = _Route(fingerprint, create(), tag=tag)
             if route is not None:
                 route.retire(closing)
             self._entries[key] = route = replacement
@@ -129,11 +180,13 @@ class TransportPool:
         try:
             if borrow is not None:
                 current = route.clients.get(owner)
-                if current is None or current.client.is_closed:
-                    replacement_client = _Resource(borrow(route.client))
-                    if current is not None:
-                        current.retire(closing)
-                    route.clients[owner] = current = replacement_client
+                if current is not None and current.client.is_closed:
+                    del route.clients[owner]
+                    current.retire(closing)
+                    current = None
+                if current is None:
+                    current = _Resource(borrow(route.client))
+                    route.clients[owner] = current
                 member = current
                 member.users += 1
             pending, closing = closing, []
@@ -146,7 +199,8 @@ class TransportPool:
                 member.release(closing)
             elif borrow is not None and not route.clients:
                 # A failing client factory must not leave an ownerless route.
-                del self._entries[key]
+                if self._entries.get(key) is route:
+                    del self._entries[key]
                 route.retire(closing)
             route.release(closing)
             await self._close(closing)
@@ -154,38 +208,41 @@ class TransportPool:
     async def release(self, owner: object) -> None:
         """Detach only this provider, including all of its fallback sources."""
         closing: list[Any] = []
-        for key, route in list(self._entries.items()):
-            if key[1] is owner:
-                del self._entries[key]
-                route.retire(closing)
-                continue
-            member = route.clients.pop(owner, None)
-            if member is None:
-                continue
-            member.retire(closing)
-            if not route.clients:
-                del self._entries[key]
-                route.retire(closing)
+        self._drain_orphans(closing)
+        self._detach_owner(owner, closing)
         await self._close(closing)
 
     async def invalidate(
-        self, source_id: str, *, expected: frozenset[_Route] | None = None
+        self,
+        source_id: str,
+        *,
+        expected: frozenset[_Route] | None = None,
+        keep_tag: object = _UNSET,
     ) -> None:
         closing: list[Any] = []
+        self._drain_orphans(closing)
         for key, route in list(self._entries.items()):
-            if key[0] == source_id and (expected is None or route in expected):
-                del self._entries[key]
-                route.retire(closing)
+            if key[0] != source_id:
+                continue
+            if expected is not None and route not in expected:
+                continue
+            if keep_tag is not _UNSET and route.tag == keep_tag:
+                continue
+            del self._entries[key]
+            route.retire(closing)
         await self._close(closing)
 
     async def close(self) -> None:
         closing: list[Any] = []
+        self._drain_orphans(closing)
         for route in self._entries.values():
             route.retire(closing)
         self._entries.clear()
         await self._close(closing)
-        if self._closing:
-            await asyncio.shield(asyncio.gather(*self._closing))
+        while self._closing:
+            pending = tuple(self._closing)
+            await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
+            self._closing.difference_update(pending)
 
     async def shutdown(self) -> None:
         self.closed = True

@@ -115,15 +115,43 @@ def _link_spans(text: str) -> Iterator[tuple[int, int]]:
 class CitationText:
     """OpenAI offsets are local to one output_text content part."""
 
-    text: str = ""
+    _text: str = ""
     marks: dict[tuple[int, str], None] = field(default_factory=dict)
+    _chunks: list[str] = field(default_factory=list, repr=False, compare=False)
+
+    def __init__(
+        self,
+        text: str = "",
+        marks: dict[tuple[int, str], None] | None = None,
+    ) -> None:
+        self._text = text
+        self.marks = {} if marks is None else marks
+        self._chunks = []
+
+    @property
+    def text(self) -> str:
+        if self._chunks:
+            joined = "".join(self._chunks)
+            self._text = self._text + joined if self._text else joined
+            self._chunks.clear()
+        return self._text
+
+    @text.setter
+    def text(self, value: str) -> None:
+        self._text = value
+        self._chunks.clear()
+
+    def append(self, delta: str) -> None:
+        if delta:
+            self._chunks.append(delta)
 
     def positioned_marks(self) -> Iterator[tuple[int, str]]:
-        spans = _link_spans(self.text)
+        text = self.text
+        spans = _link_spans(text)
         span = next(spans, None)
         inserted = set()
         for end, ref in sorted(self.marks, key=lambda mark: mark[0]):
-            if end > len(self.text):
+            if end > len(text):
                 continue
             while span and span[1] <= end:
                 span = next(spans, None)

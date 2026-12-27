@@ -16,6 +16,19 @@
       "description": "Codex auth.json path (optional)",
       "hint": "Defaults to $CODEX_HOME/auth.json or ~/.codex/auth.json. In Docker, mount the directory with write access. Reload the plugin after changes."
     },
+    "upstream_transport": {
+      "description": "Codex upstream transport",
+      "labels": [
+        "HTTP SSE",
+        "Auto (prefer WebSocket)",
+        "WebSocket only"
+      ],
+      "hint": "Auto falls back to HTTP SSE if the handshake is unavailable or the request is too large before sending. WebSocket only is useful for checking network support. WebSocket heartbeats do not extend the message read timeout, and disconnects after sending are not blindly replayed."
+    },
+    "websocket_incremental": {
+      "description": "WebSocket incremental context (experimental)",
+      "hint": "Uses previous_response_id only when the full history matches item by item on the same connection. Reduces upload size without guaranteeing fewer tokens."
+    },
     "chat_language": {
       "description": "Chat reply language",
       "labels": [

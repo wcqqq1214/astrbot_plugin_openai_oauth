@@ -1691,11 +1691,18 @@ for (const [locale, key, localName] of cases) {
   assert.ok(native.metadata.display_name && native.metadata.desc && native.metadata.short_desc);
   assert.ok(native.config.codex_auth_path.description);
   assert.ok(native.config.codex_auth_path.hint.includes("$CODEX_HOME/auth.json"));
-  assert.equal(
-    native.config.chat_language.labels.length,
-    chatLanguageOptions.length,
-    `${locale} chat_language labels match schema option count`,
-  );
+  for (const [key, entry] of Object.entries(confSchema)) {
+    const localized = native.config[key];
+    assert.ok(localized && localized.description, `${locale} config.${key}.description is present`);
+    assert.ok(localized.hint, `${locale} config.${key}.hint is present`);
+    if (Array.isArray(entry.labels)) {
+      assert.equal(
+        localized.labels?.length,
+        entry.options.length,
+        `${locale} ${key} labels match schema option count`,
+      );
+    }
+  }
 }
 assert.equal(reloaded.resolveLanguage("RU_ru"), "ru");
 assert.equal(reloaded.resolveLanguage("ja"), "ja");

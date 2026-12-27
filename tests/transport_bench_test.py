@@ -405,6 +405,57 @@ class ProxyTimingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sent_to_created_ms", row)
         self.assertEqual(row["http_attempts"][0]["failed_phase"], "tls")
 
+    async def test_sse_retry_resets_prior_attempt_events_and_clocks(self):
+        trace = Trace("chat", clock())
+        trace.request(b"{}", "HTTP")
+        trace.network(b"data: {}\n\n")
+        trace.decoded(
+            {"type": "response.created", "response": {"model": "gpt-6.2-sol"}}
+        )
+        trace.decoded({"type": "error", "error": {"code": "server_error"}})
+        self.assertIn("created_ms", trace.row)
+        self.assertEqual(trace.row["terminal"], "error")
+        self.assertEqual(len(trace.row["events"]), 2)
+        trace.request(b"{}", "HTTP")
+        self.assertNotIn("created_ms", trace.row)
+        self.assertNotIn("terminal", trace.row)
+        self.assertEqual(trace.row["events"], [])
+        self.assertEqual(trace.row["network_reads"], [])
+
+    async def test_ws_probe_cleans_dicts_on_send_failure_and_ignores_close_frames(self):
+        import aiohttp
+        import metrics
+
+        trace = Trace("chat", clock())
+
+        async def broken_send(_self, _data, *_args, **_kwargs):
+            raise ConnectionResetError("closed")
+
+        async def close_receive(_self, *_args, **_kwargs):
+            return SimpleNamespace(type=aiohttp.WSMsgType.CLOSE, data=1000)
+
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(aiohttp.ClientWebSocketResponse, "send_str", broken_send)
+            )
+            stack.enter_context(
+                patch.object(aiohttp.ClientWebSocketResponse, "receive", close_receive)
+            )
+            instrument(stack)
+            stack.callback(current.reset, current.set(trace))
+            fake_ws = SimpleNamespace(_response=SimpleNamespace(connection=None))
+            with self.assertRaises(ConnectionResetError):
+                await aiohttp.ClientWebSocketResponse.send_str(fake_ws, "{}")
+            self.assertEqual(metrics.watching, {})
+            self.assertEqual(metrics.protocols, {})
+            metrics.watching[id(fake_ws)] = trace
+            trace.frames.append((12.3, 1))
+            await aiohttp.ClientWebSocketResponse.receive(fake_ws)
+            self.assertNotIn("first_frame_ms", trace.row)
+            self.assertEqual(len(trace.frames), 1)
+        self.assertEqual(metrics.watching, {})
+        self.assertEqual(metrics.protocols, {})
+
 
 if __name__ == "__main__":
     unittest.main()

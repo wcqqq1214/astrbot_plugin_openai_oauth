@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from unittest.mock import patch
 
 from run import (
@@ -277,7 +277,11 @@ async def run(args, dest):
                             for step in steps:
                                 if step.name == "idle":
                                     await asyncio.sleep(6.25)
-                                with compression(arm):
+                                with (
+                                    compression(arm)
+                                    if case in (16, 17)
+                                    else nullcontext()
+                                ):
                                     result, answer = await request(
                                         provider, session, step, zero
                                     )

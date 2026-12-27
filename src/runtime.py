@@ -318,9 +318,9 @@ async def initialize(context: Context) -> None:
 
 
 async def close_http_transports() -> None:
-    """Release shared routes even when AstrBot retains model instances."""
+    """Release shared routes and tracked sockets even when AstrBot retains models."""
     if _credential_coordinator is not None:
-        await _credential_coordinator.http_transports.shutdown()
+        await _credential_coordinator.close_transports()
 
 
 def terminate() -> None:

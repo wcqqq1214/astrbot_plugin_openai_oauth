@@ -16,6 +16,19 @@
       "description": "Codex auth.json のパス（任意）",
       "hint": "空欄時は $CODEX_HOME/auth.json または ~/.codex/auth.json を読み込みます。Docker ではディレクトリ全体を書き込み可能でマウントしてください。変更後はプラグインを再読み込みしてください。"
     },
+    "upstream_transport": {
+      "description": "Codex アップストリーム通信方式",
+      "labels": [
+        "HTTP SSE",
+        "自動（WebSocket 優先）",
+        "WebSocket のみ"
+      ],
+      "hint": "自動モードではハンドシェイク不可または送信前のサイズ超過時に HTTP SSE へフォールバックします。WebSocket のみはネットワーク対応の確認に適しています。ハートビートはメッセージ待機タイムアウトを延長せず、送信後の切断は自動再送しません。"
+    },
+    "websocket_incremental": {
+      "description": "WebSocket 差分コンテキスト（試験的）",
+      "hint": "同一接続上で完全な履歴が項目ごとに一致する場合のみ previous_response_id を使用します。送信量は減りますが、トークン削減は保証しません。"
+    },
     "chat_language": {
       "description": "チャットの返信言語",
       "labels": [

@@ -138,9 +138,67 @@ class Trace:
         self._raw = 0
         self.wire_ms = None
         self.protocol = None
+        self._ws_id = None
         self.frames = deque()
         self.buffer = bytearray()
         self.row["network_reads"] = []
+
+    def _reset_stream_state(self):
+        row = self.row
+        row["events"] = []
+        row["network_reads"] = []
+        for key in (
+            "first_event_ms",
+            "first_content_ms",
+            "first_item_ms",
+            "first_item_network_ms",
+            "first_reasoning_item_ms",
+            "first_tool_ms",
+            "created_ms",
+            "created_network_ms",
+            "model_ack",
+            "high_ack",
+            "parent_ack",
+            "server_ms",
+            "useful_ms",
+            "useful_network_ms",
+            "useful_read_ms",
+            "useful_raw_ms",
+            "last_useful_ms",
+            "network_to_decode_ms",
+            "read_to_decode_ms",
+            "raw_to_decode_ms",
+            "args_done_ms",
+            "args_done_network_ms",
+            "terminal",
+            "terminal_ms",
+            "terminal_network_ms",
+            "input_tokens",
+            "output_tokens",
+            "cached_tokens",
+            "reasoning_tokens",
+            "total_tokens",
+            "first_frame_ms",
+            "first_read_ms",
+            "first_raw_ms",
+            "unmatched_frames",
+        ):
+            row.pop(key, None)
+        for kind in CONTENT:
+            for key in (
+                f"first_{kind}_ms",
+                f"last_{kind}_ms",
+                f"first_{kind}_network_ms",
+                f"last_{kind}_network_ms",
+                f"{kind}_network_to_decode_ms",
+            ):
+                row.pop(key, None)
+        self._raw = 0
+        self.meaningful.clear()
+        self.response = None
+        self.last_read = self.last_raw = self.last_decoded = self.wire_ms = None
+        self.frames.clear()
+        self.buffer.clear()
 
     def opened(self, headers):
         proc = psutil.Process()
@@ -172,6 +230,7 @@ class Trace:
         row = self.row
         row["protocol"] = protocol
         row["dispatches"] += 1
+        self._reset_stream_state()
         if protocol == "HTTP":
             row["sse_control_version"] = SSE_CONTROL_VERSION
             for key in self._http:
@@ -193,7 +252,6 @@ class Trace:
             row.setdefault("http_attempts", []).append(self._http)
             self._tunnel = False
             self.http_response = None
-            self.last_read = self.last_raw = self.wire_ms = None
         row["body_bytes"] = len(content)
         sent = json.loads(content)
         row["incremental"] = bool(sent.get("previous_response_id"))
@@ -473,6 +531,8 @@ class Trace:
 def instrument(stack: ExitStack):
     """Use event-loop and library hooks without changing application payloads."""
     loop = asyncio.get_running_loop()
+    stack.callback(watching.clear)
+    stack.callback(protocols.clear)
 
     def wrapper(owner, method):
         def install(fn):
@@ -656,42 +716,69 @@ def instrument(stack: ExitStack):
         trace = current.get()
         if trace:
             trace.logical = body
-        async with original(self, route, body, *args, **kwargs) as events:
-            if trace and events is None:
-                trace.row["fallbacks"] += 1
-            try:
-                yield events
-            finally:
-                if events is not None:
-                    watching.pop(id(events.conn.ws), None)
-                if trace:
+        try:
+            async with original(self, route, body, *args, **kwargs) as events:
+                if trace and events is None:
+                    trace.row["fallbacks"] += 1
+                try:
+                    yield events
+                finally:
+                    if events is not None:
+                        watching.pop(id(events.conn.ws), None)
+        finally:
+            if trace:
+                if trace._ws_id is not None:
+                    watching.pop(trace._ws_id, None)
+                    trace._ws_id = None
+                if trace.protocol is not None:
                     protocols.pop(trace.protocol, None)
-                    trace.logical = None
+                    trace.protocol = None
+                trace.logical = None
 
     @wrapper(aiohttp.ClientWebSocketResponse, "send_str")
     async def ws_send(original, self, data, *args, **kwargs):
         trace = current.get()
         if trace:
-            watching[id(self)] = trace
-            trace.protocol = id(self._response.connection.protocol)
-            protocols[trace.protocol] = trace
+            ws_id = id(self)
+            watching[ws_id] = trace
+            trace._ws_id = ws_id
+            conn = getattr(getattr(self, "_response", None), "connection", None)
+            proto = getattr(conn, "protocol", None) if conn is not None else None
+            trace.protocol = id(proto) if proto is not None else None
+            if trace.protocol is not None:
+                protocols[trace.protocol] = trace
             trace.request(data.encode(), "WS", getattr(trace, "logical", None))
             trace.row["send_start_ms"] = trace.now()
-        result = await original(self, data, *args, **kwargs)
+        try:
+            result = await original(self, data, *args, **kwargs)
+        except BaseException:
+            if trace:
+                watching.pop(id(self), None)
+                if trace._ws_id == id(self):
+                    trace._ws_id = None
+                if trace.protocol is not None:
+                    protocols.pop(trace.protocol, None)
+                    trace.protocol = None
+            raise
         if trace:
             trace.row["sends"] += 1
             trace.row["sent_ms"] = trace.now()
             trace.row["send_ms"] = round(
                 trace.row["sent_ms"] - trace.row["send_start_ms"], 3
             )
-            trace.opened(self._response.headers)
+            headers = getattr(getattr(self, "_response", None), "headers", None)
+            if headers is not None:
+                trace.opened(headers)
         return result
 
     @wrapper(aiohttp.ClientWebSocketResponse, "receive")
     async def ws_read(original, self, *args, **kwargs):
         result = await original(self, *args, **kwargs)
         trace = watching.get(id(self))
-        if trace:
+        if trace and result.type in (
+            aiohttp.WSMsgType.TEXT,
+            aiohttp.WSMsgType.BINARY,
+        ):
             if trace.frames:
                 trace.wire_ms, trace._raw = trace.frames.popleft()
                 trace.last_raw = trace.wire_ms

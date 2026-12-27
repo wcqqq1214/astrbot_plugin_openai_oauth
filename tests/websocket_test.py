@@ -10,7 +10,7 @@ import unittest
 from contextlib import aclosing
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 from aiohttp import web
@@ -971,6 +971,125 @@ class WebSocketTests(RoutingFixture):
             self.assertIsNone(provider_module._session_scope("room", None))
         finally:
             context.reset(token)
+
+    def test_resolve_proxy_matches_httpx_rules(self):
+        self.assertEqual(ws.resolve_proxy("127.0.0.1:7890"), "http://127.0.0.1:7890")
+        codex_ws = "wss://chatgpt.com/backend-api/codex/responses"
+        with (
+            patch.object(ws, "_URL", codex_ws),
+            patch.object(ws, "proxy_bypass", ws._STDLIB_PROXY_BYPASS),
+            patch.object(
+                ws,
+                "getproxies",
+                return_value={"https": "127.0.0.1:7890", "no": "https://chatgpt.com"},
+            ),
+        ):
+            self.assertEqual(ws.resolve_proxy(""), "")
+        with (
+            patch.object(ws, "_URL", codex_ws),
+            patch.object(ws, "proxy_bypass", ws._STDLIB_PROXY_BYPASS),
+            patch.object(
+                ws,
+                "getproxies",
+                return_value={"https": "127.0.0.1:7890", "no": "localhost,*"},
+            ),
+        ):
+            self.assertEqual(ws.resolve_proxy(""), "")
+        with (
+            patch.object(ws, "_URL", codex_ws),
+            patch.object(ws, "proxy_bypass", ws._STDLIB_PROXY_BYPASS),
+            patch.object(
+                ws,
+                "getproxies",
+                return_value={"https": "127.0.0.1:7890", "no": ".chatgpt.com"},
+            ),
+        ):
+            self.assertEqual(ws.resolve_proxy(""), "http://127.0.0.1:7890")
+
+    async def test_proxy_407_strict_503_null_response_id_and_cooldown_reset(self):
+        # ClientHttpProxyError(407) raises SocketStatusError(407) instead of SocketUnavailable.
+        req_info = SimpleNamespace(real_url="https://chatgpt.com")
+        proxy_407 = ws.aiohttp.ClientHttpProxyError(
+            req_info, (), status=407, message="Proxy Auth Required"
+        )
+        pool = ws.SocketPool()
+        self.addAsyncCleanup(pool.close)
+        route = ws.SocketRoute.create(
+            source="s",
+            owner=b"o",
+            session=b"sess",
+            model="test",
+            token="tok",
+            headers={},
+            proxy="http://127.0.0.1:8080",
+            timeout=None,
+            auto=True,
+            incremental=False,
+        )
+        pool.bind("s", b"o")
+        pool._client = SimpleNamespace(
+            ws_connect=AsyncMock(side_effect=proxy_407), close=AsyncMock()
+        )
+        with self.assertRaises(ws.SocketStatusError) as caught:
+            await pool._connect(route)
+        self.assertEqual(caught.exception.status_code, 407)
+
+        # Explicit websocket mode turns 503 handshake into retryable SocketStatusError(503).
+        ws_503 = ws.aiohttp.WSServerHandshakeError(
+            req_info, (), status=503, message="Unavailable"
+        )
+        strict_route = ws.SocketRoute.create(
+            source="s",
+            owner=b"o",
+            session=b"sess",
+            model="test",
+            token="tok",
+            headers={},
+            proxy="",
+            timeout=None,
+            auto=False,
+            incremental=False,
+        )
+        pool._client.ws_connect = AsyncMock(side_effect=ws_503)
+        with self.assertRaises(ws.SocketStatusError) as caught:
+            await pool._connect(strict_route)
+        self.assertEqual(caught.exception.status_code, 503)
+        self.assertEqual(oauth.classify_codex_error(caught.exception), "temporary")
+
+        # Expired cooldown resets failure counter so 1 failure doesn't immediately re-cooldown.
+        pool._failures["s"] = (2, 0.001)
+        pool._failed(route)
+        self.assertEqual(pool._failures["s"][0], 1)
+        self.assertEqual(pool._failures["s"][1], 0)
+
+        # Explicit "response_id": null on error must not be treated as unbound mismatch.
+        self.replies = [
+            [
+                {
+                    "type": "error",
+                    "response_id": None,
+                    "status": 503,
+                    "error": {"code": "server_error", "message": "retryable"},
+                }
+            ],
+            "ok",
+        ]
+        self.mode = "websocket"
+        result = await self.ask()
+        self.assertEqual(result[-1].completion_text, "ok")
+
+    async def test_account_disable_and_unload_invalidate_idle_websockets(self):
+        self.mode = "websocket"
+        await self.ask()
+        self.assertEqual(len(self.pool._idle), 1)
+        await self.coordinator.providers.edit("local", enabled=False)
+        self.assertEqual(len(self.pool._idle), 0)
+        await self.coordinator.providers.edit("local", enabled=True)
+        await self.ask()
+        self.assertEqual(len(self.pool._idle), 1)
+        await self.coordinator.close_transports()
+        self.assertEqual(len(self.pool._idle), 0)
+        self.assertTrue(self.pool._closed)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import os
 import secrets
 import tempfile
 import time
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -32,6 +33,24 @@ from .credential_store import (
 )
 from .provider_registry import DEVICE, LOCAL, ProviderRegistry
 from .transport_pool import TransportPool
+
+_UNSET = object()
+
+
+def login_tag(snapshot: CredentialSnapshot) -> bytes:
+    """Identify one login generation without keeping raw tokens in the pool."""
+    return hashlib.sha256(
+        json.dumps(
+            [
+                snapshot.credential_origin,
+                snapshot.account_id,
+                snapshot.access_token,
+                snapshot.refresh_token,
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+    ).digest()
 
 
 @dataclass(repr=False)
@@ -190,9 +209,43 @@ class LocalCredentialCoordinator(CredentialCoordinator):
         self.legacy_follow_local = legacy_follow_local
         self.providers = ProviderRegistry(self)
         self.http_transports = TransportPool()
-        self._identities: dict[str, tuple[str, str, str]] = {}
+        self._socket_pools: weakref.WeakSet[Any] = weakref.WeakSet()
+        self._stale_transports: set[str] = set()
+        self._identities: dict[str, tuple[str, str, str, str]] = {}
         self._local_cooldowns: dict[str, tuple[int | None, str]] = {}
         self._view_secret = secrets.token_bytes(32)
+
+    def register_socket_pool(self, pool: Any) -> None:
+        """Track a provider's private WebSocket pool for lifecycle invalidation."""
+        self._socket_pools.add(pool)
+
+    async def invalidate_transports(
+        self,
+        source_id: str,
+        *,
+        expected: Any = None,
+        keep_tag: object = _UNSET,
+    ) -> None:
+        """Retire affected HTTP routes and idle WebSockets for a source."""
+        self._stale_transports.discard(source_id)
+        for pool in list(self._socket_pools):
+            if keep_tag is _UNSET:
+                pool.invalidate(source_id)
+            else:
+                pool.invalidate(source_id, keep_tag=keep_tag)
+        if keep_tag is _UNSET:
+            await self.http_transports.invalidate(source_id, expected=expected)
+        else:
+            await self.http_transports.invalidate(
+                source_id, expected=expected, keep_tag=keep_tag
+            )
+
+    async def close_transports(self) -> None:
+        """Shut down shared HTTP routes and tracked private WebSocket pools."""
+        pools = list(self._socket_pools)
+        await self.http_transports.shutdown()
+        for pool in pools:
+            await pool.close()
 
     def account_view(self, source_id: str | None = None) -> dict[str, Any]:
         """Return provider metadata and a revision without exposing credentials."""
@@ -342,11 +395,15 @@ class LocalCredentialCoordinator(CredentialCoordinator):
             snapshot.credential_origin,
             snapshot.account_id,
             snapshot.access_token,
+            snapshot.refresh_token,
         )
-        if self._identities.get(source_id) != identity:
+        prior = self._identities.get(source_id)
+        if prior != identity:
             self._usage_cache.pop(source_id, None)
             self._states.pop(source_id, None)
             self._identities[source_id] = identity
+            if prior is not None:
+                self._stale_transports.add(source_id)
         return snapshot
 
     async def get_snapshot(
@@ -361,7 +418,9 @@ class LocalCredentialCoordinator(CredentialCoordinator):
         source_id = source_id or self.default_source_id
         initial = self.read_snapshot(source_id)
         if not initial.access_token:
-            await self.http_transports.invalidate(source_id)
+            await self.invalidate_transports(source_id)
+        elif source_id in self._stale_transports:
+            await self.invalidate_transports(source_id, keep_tag=login_tag(initial))
         if validate_snapshot is not None:
             validate_snapshot(initial)
         if initial.credential_origin == LOCAL and not initial.access_token:
@@ -369,30 +428,36 @@ class LocalCredentialCoordinator(CredentialCoordinator):
                 "Sign in to local Codex on the AstrBot host.", credential_origin=LOCAL
             )
         if initial.credential_origin != "local_codex":
-            previous = self.http_transports.generation(source_id)
             resolved = await super().get_snapshot(
                 source_id,
                 force_refresh=force_refresh,
                 check_cooldown=check_cooldown,
                 validate_snapshot=validate_snapshot,
             )
-            if previous and (
+            if (
                 initial.access_token,
                 initial.refresh_token,
             ) != (
                 resolved.access_token,
                 resolved.refresh_token,
             ):
-                # A concurrent waiter may already be using the new login.
-                await self.http_transports.invalidate(source_id, expected=previous)
+                # Keep routes already opened for the latest login; retire every
+                # older route, including ones leased while refresh was in flight.
+                latest = self.read_snapshot(source_id)
+                await self.invalidate_transports(source_id, keep_tag=login_tag(latest))
             return resolved
         async with self.source_lock(source_id):
             snapshot = self.read_snapshot(source_id)
+            if not snapshot.access_token:
+                await self.invalidate_transports(source_id)
+            elif source_id in self._stale_transports:
+                await self.invalidate_transports(
+                    source_id, keep_tag=login_tag(snapshot)
+                )
             if validate_snapshot is not None:
                 validate_snapshot(snapshot)
             if snapshot.credential_origin == "local_codex":
                 if not snapshot.access_token:
-                    await self.http_transports.invalidate(source_id)
                     raise ReauthenticationRequiredError(
                         "Sign in to local Codex on the AstrBot host.",
                         credential_origin=LOCAL,
@@ -456,7 +521,9 @@ class LocalCredentialCoordinator(CredentialCoordinator):
                                 and current.access_token == refreshed["access_token"]
                             ):
                                 self._states[source_id] = CredentialStatus("ready")
-                                await self.http_transports.invalidate(source_id)
+                                await self.invalidate_transports(
+                                    source_id, keep_tag=login_tag(current)
+                                )
                                 return current
         # A login changed while refreshing. Resolve again after releasing the lock.
         if _switch_attempt >= 2:
@@ -501,7 +568,12 @@ class LocalCredentialCoordinator(CredentialCoordinator):
         force_refresh: bool = False,
     ) -> dict[str, Any]:
         source_id = source_id or self.default_source_id
-        self.read_snapshot(source_id)
+        current = self.read_snapshot(source_id)
+        if source_id in self._stale_transports:
+            if current.access_token:
+                await self.invalidate_transports(source_id, keep_tag=login_tag(current))
+            else:
+                await self.invalidate_transports(source_id)
 
         async def fetch(snapshot: CredentialSnapshot) -> dict[str, Any]:
             result = await fetch_usage(snapshot)

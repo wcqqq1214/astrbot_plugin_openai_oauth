@@ -15,18 +15,24 @@ import math
 import os
 import platform
 import re
+import ssl
 import time
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import httpx
 from astrbot.api import logger
-from astrbot.core.utils.network_utils import create_proxy_client, is_connection_error
+from astrbot.core.utils.network_utils import is_connection_error
 from httpx import HTTPStatusError
 from openai import APIConnectionError, APIError
 
 from .credential_store import (
+    CredentialError,
     CredentialRefreshError,
     ReauthenticationRequiredError,
     token_account_id,
@@ -86,6 +92,39 @@ _VERSION_CACHE_SECONDS = 600
 _codex_home: Path | None = None
 _version_cache: tuple[float, Path | None, str] | None = None
 _published_version = CODEX_CLIENT_VERSION
+
+
+@lru_cache(maxsize=1)
+def _tls_context() -> ssl.SSLContext:
+    try:
+        from astrbot.utils.http_ssl_common import build_ssl_context_with_certifi
+    except ImportError:
+        return ssl.create_default_context()
+    return build_ssl_context_with_certifi()
+
+
+def create_proxy_client(
+    provider_label: str,
+    proxy: str | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+    verify: Any = None,
+    httpx_module: Any = httpx,
+) -> httpx.AsyncClient:
+    """Create an httpx AsyncClient without logging proxy URLs or credentials."""
+    del provider_label
+    resolved_verify = _tls_context() if verify is None else verify
+    kwargs: dict[str, Any] = {
+        "verify": resolved_verify,
+        "http2": False,
+        "headers": headers,
+    }
+    if proxy:
+        kwargs["proxy"] = proxy
+    return httpx_module.AsyncClient(**kwargs)
+
+
+_default_proxy_client = create_proxy_client
 
 
 def _platform_label() -> str:
@@ -401,6 +440,8 @@ async def ensure_service_tier_catalog(
     proxy: str | None = None,
     originator: str = DEFAULT_ORIGINATOR,
     user_agent: str = "",
+    *,
+    transport_factory: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
 ) -> tuple[str, ...] | None:
     """Return cached or freshly fetched ``service_tier`` capabilities for ``account_id``."""
     key = _catalog_account_key(access_token, account_id)
@@ -413,12 +454,29 @@ async def ensure_service_tier_catalog(
 
         async def fetch() -> None:
             try:
-                await _fetch_model_catalog(
-                    access_token,
-                    account_id,
-                    proxy,
-                    originator,
-                    user_agent,
+                if transport_factory is not None:
+                    async with transport_factory() as leased:
+                        client = leased[0] if isinstance(leased, tuple) else leased
+                        await _fetch_model_catalog(
+                            access_token,
+                            account_id,
+                            proxy,
+                            originator,
+                            user_agent,
+                            http_client=client,
+                        )
+                else:
+                    await _fetch_model_catalog(
+                        access_token,
+                        account_id,
+                        proxy,
+                        originator,
+                        user_agent,
+                    )
+            except CredentialError as exc:
+                logger.debug(
+                    "OpenAI Codex capability catalog lease skipped: %s",
+                    type(exc).__name__,
                 )
             except Exception as exc:  # noqa: BLE001 - capability probe never refreshes or blocks dispatch
                 _catalog_fetch_failed_until[key] = (
@@ -453,13 +511,23 @@ async def fetch_models(
     proxy: str | None = None,
     originator: str = DEFAULT_ORIGINATOR,
     user_agent: str = "",
+    *,
+    http_client: Any = None,
 ) -> list[str]:
     """Fetch and normalize the live Codex model catalog."""
     data = await _fetch_model_catalog(
-        access_token, account_id, proxy, originator, user_agent
+        access_token,
+        account_id,
+        proxy,
+        originator,
+        user_agent,
+        http_client=http_client,
     )
     remember_catalog(data)
     return extract_model_ids(data)
+
+
+_default_fetch_models = fetch_models
 
 
 async def _fetch_model_catalog(
@@ -468,6 +536,8 @@ async def _fetch_model_catalog(
     proxy: str | None,
     originator: str,
     user_agent: str,
+    *,
+    http_client: Any = None,
 ) -> Any:
     """Fetch the live catalog and cache speed tiers for the requesting account."""
     user_agent = resolve_user_agent(user_agent)
@@ -480,7 +550,11 @@ async def _fetch_model_catalog(
     }
     if account_id:
         headers["chatgpt-account-id"] = account_id
-    client = create_proxy_client("OpenAI Codex", proxy)
+    client = (
+        http_client
+        if http_client is not None
+        else create_proxy_client("OpenAI Codex", proxy)
+    )
     try:
         resp = await client.get(
             CODEX_MODELS_URL,
@@ -500,7 +574,8 @@ async def _fetch_model_catalog(
         _catalog_fetch_failed_until.pop(key, None)
         return data
     finally:
-        await client.aclose()
+        if http_client is None:
+            await client.aclose()
 
 
 class DeviceAuthError(Exception):

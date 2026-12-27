@@ -191,7 +191,7 @@ function nav() {
   $("directory").innerHTML=button("all")+button("paired")+"<h2>主场景</h2>"+Array.from({length:12},(_,i)=>button(i+1)).join("")+
     "<h2>补充实验</h2>"+["validation",13,14,15,16,17,18,"supplement"].map(button).join("")+
     "<h2>本地对照</h2>"+["replay","timeouts"].map(button).join("");
-  $("metadata").innerHTML=`原版 ${db.baseline.slice(0,7)}<br>测量起点 ${turns[0].utc.slice(0,10)} UTC<br>${number(turns.length)} 轮，共 ${number(turns.flatMap(t=>t.requests).length)} 次请求`;
+  $("metadata").innerHTML=`原版 ${db.baseline.slice(0,7)}<br>测量起点 ${turns.length?turns[0].utc.slice(0,10):"—"} UTC<br>${number(turns.length)} 轮，共 ${number(turns.flatMap(t=>t.requests).length)} 次请求`;
   for(const button of $("directory").querySelectorAll("button")){
     button.onclick=()=>choose(button.dataset.key,true);
   }

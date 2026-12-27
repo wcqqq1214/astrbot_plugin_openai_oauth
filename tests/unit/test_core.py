@@ -625,3 +625,63 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                 await task
             old.aclose.assert_awaited_once()
         await pool.close()
+
+    async def test_binding_rejects_closed_clients_and_failed_borrow_cleans_route(self):
+        pool = TransportPool()
+        wire = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        borrowed = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        async with pool.lease(
+            "s", "fp", lambda: wire, owner="p1", borrow=lambda _: borrowed
+        ):
+            self.assertIsNotNone(pool.binding("s", "p1", "fp"))
+            borrowed.is_closed = True
+            self.assertIsNone(pool.binding("s", "p1", "fp"))
+            borrowed.is_closed = False
+            wire.is_closed = True
+            self.assertIsNone(pool.binding("s", "p1", "fp"))
+            wire.is_closed = False
+
+        borrowed.is_closed = True
+        with self.assertRaisesRegex(RuntimeError, "borrow failed"):
+            async with pool.lease(
+                "s",
+                "fp",
+                lambda: self.fail("should reuse open wire"),
+                owner="p1",
+                borrow=lambda _: (_ for _ in ()).throw(RuntimeError("borrow failed")),
+            ):
+                pass
+        self.assertFalse(pool.clients)
+        borrowed.aclose.assert_awaited_once()
+        wire.aclose.assert_awaited_once()
+
+    async def test_drop_owner_and_keep_tag_invalidation(self):
+        pool = TransportPool()
+        old_wire = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        old_client = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        async with pool.lease(
+            "s",
+            "v1",
+            lambda: old_wire,
+            owner="dead",
+            borrow=lambda _: old_client,
+            tag="t1",
+        ):
+            pass
+        pool.drop_owner("dead")
+        await pool.close()
+        old_client.aclose.assert_awaited_once()
+        old_wire.aclose.assert_awaited_once()
+
+        pool = TransportPool()
+        stale = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        fresh = SimpleNamespace(is_closed=False, aclose=AsyncMock())
+        async with pool.lease("s", "v1", lambda: stale, owner="p1", tag="old"):
+            pass
+        async with pool.lease("s", "v2", lambda: fresh, owner="p2", tag="new"):
+            pass
+        await pool.invalidate("s", keep_tag="new")
+        stale.aclose.assert_awaited_once()
+        fresh.aclose.assert_not_awaited()
+        await pool.close()
+        fresh.aclose.assert_awaited_once()

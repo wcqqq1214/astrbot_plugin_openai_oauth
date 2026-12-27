@@ -129,11 +129,16 @@ class ContinuationTests(unittest.TestCase):
         prefix = [*self.request["input"], reason, tool]
         next_turn = {**self.request, "input": [*prefix, result]}
         self.assertEqual(state.extend(next_turn)["input"], [result])
+        # AstrBot re-serializes parsed JSON object arguments with default spacing.
+        reformatted = deepcopy(next_turn)
+        reformatted["input"][2]["arguments"] = '{"n": 1}'
+        self.assertEqual(state.extend(reformatted)["input"], [result])
         for idx, changed in (
             (1, {"encrypted_content": "substituted"}),
             (2, {"call_id": "b"}),
             (2, {"name": "different"}),
-            (2, {"arguments": '{"n": 1}'}),
+            (2, {"arguments": '{"n": 2}'}),
+            (2, {"arguments": '{"n": 1.0}'}),
         ):
             altered = deepcopy(next_turn)
             altered["input"][idx].update(changed)
@@ -168,3 +173,75 @@ class ContinuationTests(unittest.TestCase):
             self.assertIsNone(
                 Continuation.completed(self.request, {**self.reply, **change})
             )
+
+    def test_strict_equivalence_for_reasoning_nulls_tool_formatting_and_properties(
+        self,
+    ):
+        long_call_id = "call_" + ("x" * 80)
+        bounded_call_id = (
+            __import__("hashlib").sha256(long_call_id.encode()).hexdigest()
+        )
+        reason_out = {
+            "type": "reasoning",
+            "id": "r1",
+            "status": "completed",
+            "summary": [],
+            "content": None,
+            "encrypted_content": "opaque",
+        }
+        reason_replayed = {
+            "type": "reasoning",
+            "summary": [],
+            "encrypted_content": "opaque",
+        }
+        tool_out = {
+            "type": "function_call",
+            "id": "f1",
+            "status": "completed",
+            "name": "lookup",
+            "call_id": long_call_id,
+            "arguments": '{"a":1,"b":"中"}',
+        }
+        tool_replayed = {
+            "type": "function_call",
+            "name": "lookup",
+            "call_id": bounded_call_id,
+            "arguments": '{"a": 1, "b": "中"}',
+        }
+        result = {
+            "type": "function_call_output",
+            "call_id": bounded_call_id,
+            "output": "ok",
+        }
+        reply = {**self.reply, "output": [reason_out, tool_out]}
+        state = Continuation.completed(self.request, reply)
+        self.assertIsNotNone(state)
+        # Reordered top-level/nested property keys must still match.
+        reordered_req = {
+            "stream": True,
+            "store": False,
+            "prompt_cache_key": "key",
+            "reasoning": {"effort": "high"},
+            "tool_choice": "auto",
+            "tools": [{"name": "fetch", "type": "function"}],
+            "instructions": "private instructions",
+            "model": "test",
+            "input": [*self.request["input"], reason_replayed, tool_replayed, result],
+        }
+        self.assertEqual(state.extend(reordered_req)["input"], [result])
+        # Key order change, float vs int, and duplicate keys must not match.
+        for bad_args in (
+            '{"b": "中", "a": 1}',
+            '{"a": 1.0, "b": "中"}',
+            '{"a": 1, "a": 2}',
+        ):
+            altered = deepcopy(reordered_req)
+            altered["input"][-2]["arguments"] = bad_args
+            self.assertIs(state.extend(altered), altered)
+        # Unknown non-null keys on function_call or message fail closed.
+        self.assertIsNone(
+            Continuation.completed(
+                self.request,
+                {**self.reply, "output": [{**tool_out, "extra": "dropped"}]},
+            )
+        )

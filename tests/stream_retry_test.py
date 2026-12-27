@@ -10,7 +10,9 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
+from unittest.mock import AsyncMock, patch
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 ASTRBOT_ROOT = Path(os.environ.get("ASTRBOT_ROOT") or PLUGIN_ROOT.parent / "AstrBot")
@@ -1025,6 +1027,259 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(error)
         self.assertEqual(len(requests), 2)
         self.assertEqual(output[-1].tools_call_ids, [])
+
+    async def test_sse_error_frame_preserves_sibling_status_and_code(self):
+        # Top-level 429 usage_limit_reached must classify as usage_limit.
+        with self.assertRaises(oauth.StreamEventError) as caught:
+            await self.run_stream(
+                [
+                    [
+                        {
+                            "type": "error",
+                            "status": 429,
+                            "error": {"message": "usage_limit_reached"},
+                        }
+                    ]
+                ]
+            )
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertEqual(oauth.classify_codex_error(caught.exception), "usage_limit")
+        # Top-level 503 and top-level code=server_error must retry as temporary.
+        for frame in (
+            {"type": "error", "status": 503, "error": {"message": "Upstream down"}},
+            {"type": "error", "code": "server_error", "error": {"message": "fail"}},
+        ):
+            with self.subTest(frame=frame):
+                requests, output, error, delays = await self.run_stream(
+                    [[frame], SUCCESS], limit=2
+                )
+                self.assertIsNone(error)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(delays, [1])
+                self.assertEqual(output[-1].completion_text, "ok")
+
+    async def test_non_error_hosted_frame_oserror_is_not_masked_as_stream_event_error(
+        self,
+    ):
+        provider = object.__new__(provider_module.ProviderOpenAICodex)
+        provider.provider_config = {}
+        provider.default_params = ["model", "input", "store"]
+
+        class FakeSSE(provider_module._CodexSSEStream):
+            def __init__(self):
+                self.response = SimpleNamespace(
+                    is_closed=False, http_version="HTTP/1.1", headers=httpx.Headers()
+                )
+                self._frame = SimpleNamespace(
+                    json=lambda: {
+                        "type": "response.completed",
+                        "response": {
+                            "id": "r1",
+                            "status": "completed",
+                            "output": [{"type": "web_search_call"}],
+                        },
+                    }
+                )
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise OSError("socket broke after hosted frame")
+
+            async def close(self):
+                pass
+
+        with (
+            patch.object(provider, "_create_sse", AsyncMock(return_value=FakeSSE())),
+            self.assertRaises(OSError) as caught,
+        ):
+            async for _ in provider._query_stream(
+                SimpleNamespace(default_headers={}),
+                {"model": "test", "input": []},
+                None,
+                request_max_retries=1,
+            ):
+                pass
+        self.assertNotIsInstance(caught.exception, oauth.StreamEventError)
+
+    async def test_content_part_done_null_indices_and_empty_image_followup_preserved(
+        self,
+    ):
+        provider = object.__new__(provider_module.ProviderOpenAICodex)
+        provider.provider_config = {}
+        provider.default_params = ["model", "input", "store"]
+
+        async def null_index_stream():
+            yield {
+                "type": "response.content_part.done",
+                "output_index": None,
+                "content_index": None,
+                "part": {"type": "output_text", "text": "hello", "annotations": []},
+            }
+            yield {
+                "type": "response.output_text.delta",
+                "output_index": None,
+                "delta": "hello",
+            }
+            yield {
+                "type": "response.completed",
+                "response": {"id": "r1", "status": "completed", "output": []},
+            }
+
+        items = [
+            item async for item in provider._consume_stream(null_index_stream(), None)
+        ]
+        self.assertEqual(items[-1].completion_text, "hello")
+
+        # EmptyImageFollowupError after hosted output must propagate, not become StreamInterrupted.
+        hosted_empty = [
+            {"type": "response.output_item.added", "item": {"type": "web_search_call"}},
+            {
+                "type": "response.completed",
+                "response": {"id": "r2", "status": "completed", "output": []},
+            },
+        ]
+        image_input_payload = {
+            "model": "test",
+            "input": [
+                {
+                    "type": "function_call_output",
+                    "call_id": "img1",
+                    "output": "continue",
+                }
+            ],
+        }
+        with (
+            patch.object(
+                provider_module.image_generation,
+                "delivered_image_only",
+                return_value=False,
+            ),
+            self.assertRaises(provider_module.EmptyImageFollowupError),
+        ):
+            await self.run_stream([hosted_empty], payload=image_input_payload, limit=1)
+
+    async def test_streaming_concatenation_and_payload_isolation(self):
+        caller_input = [{"role": "user", "content": "hi"}]
+        caller_tools = [{"type": "function", "name": "alpha", "parameters": {}}]
+        caller_reasoning = {"effort": "low"}
+        caller_include = ["custom"]
+        caller_payload = {
+            "model": "gpt-6.2-sol",
+            "instructions": "be concise",
+            "input": caller_input,
+            "tools": caller_tools,
+            "reasoning": caller_reasoning,
+            "include": caller_include,
+        }
+        many_deltas = [
+            {"type": "response.output_text.delta", "delta": f"chunk-{i}|"}
+            for i in range(64)
+        ]
+        many_deltas.append(
+            {
+                "type": "response.completed",
+                "response": {"id": "r_big", "status": "completed", "output": []},
+            }
+        )
+        requests, output, error, _ = await self.run_stream(
+            [[OVERLOAD], many_deltas], payload=caller_payload, limit=2
+        )
+        self.assertIsNone(error)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0], requests[1])
+        self.assertEqual(
+            output[-1].completion_text, "".join(f"chunk-{i}|" for i in range(64))
+        )
+        # Caller structures must remain completely unmutated across shaping & retry.
+        self.assertEqual(caller_payload["instructions"], "be concise")
+        self.assertEqual(caller_input, [{"role": "user", "content": "hi"}])
+        self.assertEqual(
+            caller_tools, [{"type": "function", "name": "alpha", "parameters": {}}]
+        )
+        self.assertEqual(caller_reasoning, {"effort": "low"})
+        self.assertEqual(caller_include, ["custom"])
+
+    async def test_image_resize_cache_isolation_budget_ttl_and_clear(self):
+        from base64 import b64encode
+        from io import BytesIO
+
+        from PIL import Image
+
+        buf = BytesIO()
+        Image.new("RGB", (2200, 100), color="red").save(buf, format="JPEG")
+        large_url = "data:image/jpeg;base64," + b64encode(buf.getvalue()).decode(
+            "ascii"
+        )
+        small_buf = BytesIO()
+        Image.new("RGB", (64, 64), color="blue").save(small_buf, format="PNG")
+        small_url = "data:image/png;base64," + b64encode(small_buf.getvalue()).decode(
+            "ascii"
+        )
+
+        image_input = provider_module.image_input
+        cache = image_input.ImageResizeCache(
+            max_bytes=512 * 1024, max_entries=8, ttl_seconds=60.0
+        )
+        calls = 0
+        real_resize = image_input._resize_data_url
+
+        def counting_resize(url, limit):
+            nonlocal calls
+            calls += 1
+            return real_resize(url, limit)
+
+        def make_items(url):
+            return [
+                {
+                    "type": "message",
+                    "content": [{"type": "input_image", "image_url": url}],
+                }
+            ]
+
+        with patch.object(image_input, "_resize_data_url", side_effect=counting_resize):
+            # Same session scope reuses cached resized image without re-decoding.
+            first = make_items(large_url)
+            second = make_items(large_url)
+            await image_input.resize_input_images(first, cache=cache, scope=b"sess-a")
+            await image_input.resize_input_images(second, cache=cache, scope=b"sess-a")
+            self.assertEqual(calls, 1)
+            self.assertEqual(
+                first[0]["content"][0]["image_url"],
+                second[0]["content"][0]["image_url"],
+            )
+            # Different session scope is strictly isolated.
+            other = make_items(large_url)
+            await image_input.resize_input_images(other, cache=cache, scope=b"sess-b")
+            self.assertEqual(calls, 2)
+            # Unscoped calls never persist across calls.
+            unscoped = make_items(large_url)
+            await image_input.resize_input_images(unscoped, cache=cache, scope=None)
+            self.assertEqual(calls, 3)
+            # Small unchanged images consume 0 retained bytes and still hit cache.
+            before_bytes = cache._total_bytes
+            await image_input.resize_input_images(
+                make_items(small_url), cache=cache, scope=b"sess-a"
+            )
+            await image_input.resize_input_images(
+                make_items(small_url), cache=cache, scope=b"sess-a"
+            )
+            self.assertEqual(calls, 4)
+            self.assertEqual(cache._total_bytes, before_bytes)
+            # TTL expiration evicts entries.
+            short = image_input.ImageResizeCache(ttl_seconds=0.0)
+            await image_input.resize_input_images(
+                make_items(large_url), cache=short, scope=b"sess-a"
+            )
+            await image_input.resize_input_images(
+                make_items(large_url), cache=short, scope=b"sess-a"
+            )
+            self.assertEqual(calls, 6)
+            # clear() drops all retained bytes.
+            cache.clear()
+            self.assertEqual(cache._total_bytes, 0)
+            self.assertEqual(len(cache._entries), 0)
 
 
 if __name__ == "__main__":
