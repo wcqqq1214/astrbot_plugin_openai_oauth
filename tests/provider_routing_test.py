@@ -2364,16 +2364,11 @@ class RoutingTests(RoutingFixture):
                 json={"models": [{"slug": "test-model", "service_tiers": []}]},
             )
         ]
-        manager = SimpleNamespace(inst_map={"model": self.provider})
-        with patch.object(
-            runtime,
-            "get_context",
-            return_value=SimpleNamespace(provider_manager=manager),
-        ):
-            runtime.preload_tiers()
-            await asyncio.gather(*runtime._background)
-        self.assertEqual(len(self.catalog_requests), 1)
-        await asyncio.gather(self.collect(public=True), self.collect(public=True))
+        await self.provider.initialize()
+        self.assertTrue(runtime._background)
+        await asyncio.gather(
+            *runtime._background, self.collect(public=True), self.collect(public=True)
+        )
         self.assertEqual(len(self.catalog_requests), 1)
         self.assertNotIn("service_tier", json.loads(self.requests[-1][1].content))
         self.assertNotIn("service_tier", json.loads(self.requests[-2][1].content))

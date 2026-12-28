@@ -1461,6 +1461,41 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             or "unknown"
         )
 
+    async def initialize(self) -> None:
+        # AstrBot creates providers after plugin initialization, before inst_map
+        # contains this instance. A concurrent first turn shares the same fetch.
+        self.preload_tiers()
+
+    def preload_tiers(self, only: str | None = None) -> bool:
+        try:
+            coordinator = runtime.get_coordinator()
+            registry = coordinator.providers
+            sources = registry.candidates(self._source_id)
+        except CredentialError:
+            return False
+
+        async def preload(source):
+            if (
+                getattr(self, "_terminated", False)
+                or runtime.get_coordinator() is not coordinator
+            ):
+                return
+            try:
+                snapshot = coordinator.ensure_inference_available(source)
+            except CredentialError:
+                return
+            if snapshot.access_token and not snapshot.is_access_token_expired():
+                await self._resolve_service_tier(
+                    coordinator, snapshot, self.get_model()
+                )
+
+        for source in sources:
+            if only and source != only:
+                continue
+            if registry.service_tier(source) != "standard":
+                runtime.run_background(preload(source))
+        return only in sources
+
     async def _resolve_service_tier(
         self,
         coordinator: Any,

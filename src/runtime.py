@@ -275,39 +275,16 @@ def run_background(coroutine) -> None:
     task.add_done_callback(done, context=TaskContext())
 
 
-def preload_tiers(source_id: str | None = None) -> None:
-    """Share a capability lookup with the first turn of active fast-tier models."""
+def preload_tiers(source_id: str) -> None:
+    """Warm a changed account using a model that can route to it."""
     from .provider import ProviderOpenAICodex
 
     manager = getattr(get_context(), "provider_manager", None)
-    if not manager:
-        return
-    coordinator = get_coordinator()
-
-    async def preload(provider, source):
-        try:
-            snapshot = coordinator.ensure_inference_available(source)
-        except CredentialError:
-            return
-        if snapshot.access_token and not snapshot.is_access_token_expired():
-            await provider._resolve_service_tier(
-                coordinator, snapshot, provider.get_model()
-            )
-
-    seen = set()
     for provider in getattr(manager, "inst_map", {}).values():
-        if not isinstance(provider, ProviderOpenAICodex):
-            continue
-        try:
-            source = provider._source_id
-            if source in seen or (source_id and source_id != source):
-                continue
-            seen.add(source)
-            if coordinator.providers.service_tier(source) == "standard":
-                continue
-            run_background(preload(provider, source))
-        except CredentialError:
-            continue
+        if isinstance(provider, ProviderOpenAICodex) and provider.preload_tiers(
+            source_id
+        ):
+            break
 
 
 async def initialize(context: Context) -> None:
@@ -351,7 +328,6 @@ async def initialize(context: Context) -> None:
     finally:
         if selected_id in instances:
             manager.curr_provider_inst = instances[selected_id]
-    preload_tiers()
     try:
         _remove_image_bridge = astrbot_image_bridge.install(PROVIDER_TYPE)
     except Exception as exc:  # noqa: BLE001 - optional image integration must not block chat
