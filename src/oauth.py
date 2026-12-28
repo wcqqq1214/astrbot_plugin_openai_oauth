@@ -554,7 +554,13 @@ async def ensure_service_tier_catalog(
                     safe_error_summary(exc),
                 )
             else:
-                _catalog_fetch_failed_until.pop(route, None)
+                if key in _catalog_service_tiers:
+                    _catalog_fetch_failed_until.pop(route, None)
+                else:
+                    # A models-only response is useful for listing, not tier resolution.
+                    _catalog_fetch_failed_until[route] = (
+                        time.monotonic() + _CATALOG_FAILURE_COOLDOWN_SECONDS
+                    )
             finally:
                 _catalog_fetch_tasks.pop(route, None)
 
@@ -642,8 +648,6 @@ async def _fetch_model_catalog(
         tiers = _catalog_service_tiers_by_model(data)
         if tiers:
             _save_tiers(key, tiers)
-        elif not extract_model_ids(data):
-            raise ValueError("Missing Codex model catalog")
         return data
     finally:
         if http_client is None:

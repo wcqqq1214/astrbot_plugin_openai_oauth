@@ -2363,7 +2363,9 @@ class RoutingTests(RoutingFixture):
             )
 
         self.catalog_outcomes = [
-            httpx.Response(200, json={"error": "offline"}) for _ in range(3)
+            httpx.Response(200, json={"models": [{"slug": "model"}]}),
+            httpx.Response(200, json={"error": "offline"}),
+            httpx.Response(500),
         ] + [
             httpx.Response(
                 200, json={"models": [{"slug": "model", "service_tiers": []}]}
@@ -2377,6 +2379,7 @@ class RoutingTests(RoutingFixture):
         )
         self.assertEqual(len(self.catalog_requests), 3)
         self.assertIsNone(await lookup("one", "p"))
+        self.assertIsNone(await lookup("two", "p"))
         self.assertEqual(await lookup("two", "q"), ())
         self.assertEqual(len(self.catalog_requests), 4)
 
