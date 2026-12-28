@@ -362,7 +362,23 @@ async def request(provider, session, work, zero):
     return t.finish(), answer
 
 
+def pool_counts(requests):
+    counts = Counter()
+    for request_row in requests:
+        for attempt in request_row.get("http_attempts", []):
+            counts.update(event["reason"] for event in attempt.get("pool_events", []))
+            if attempt.get("returned_idle") is False:
+                counts[
+                    "connection_close"
+                    if attempt.get("connection_close")
+                    else "not_returned"
+                ] += 1
+    return dict(counts)
+
+
 def append(dest, row):
+    if counts := pool_counts(row["requests"]):
+        row["pool_counts"] = counts
     with dest.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n")
     print(
@@ -440,27 +456,9 @@ async def run_trial(
         warmup["hits"] = sum(
             bool(r.get("prewarm_hit") and r.get("reused")) for r in first
         )
-        warmup["success"] = all(r["success"] for r in warmup["sockets"]) and warmup[
-            "hits"
-        ] == len(warmup["sockets"])
+        retained = all(r["success"] for r in warmup["sockets"])
+        warmup["success"] = retained and warmup["hits"] == len(warmup["sockets"])
         row["ok"] = row["ok"] and warmup["success"]
-    events = [
-        event
-        for r in row["requests"]
-        for attempt in r.get("http_attempts", [])
-        for event in attempt.get("pool_events", [])
-    ]
-    counts = Counter(e["reason"] for e in events)
-    for request_row in row["requests"]:
-        for attempt in request_row.get("http_attempts", []):
-            if attempt.get("returned_idle") is False:
-                counts[
-                    "connection_close"
-                    if attempt.get("connection_close")
-                    else "not_returned"
-                ] += 1
-    if counts:
-        row["pool_counts"] = dict(counts)
     return row
 
 

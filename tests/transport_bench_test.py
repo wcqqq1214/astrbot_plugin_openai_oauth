@@ -27,6 +27,76 @@ from src import provider as adapter
 
 
 class TransportBenchTests(unittest.IsolatedAsyncioTestCase):
+    def test_offline_pool_and_prewarm_diagnostics(self):
+        from analyze import check_observations, clean
+        from run import pool_counts
+
+        events = [
+            {"reason": reason, "idle_ms": 20}
+            for reason in ("reused", "idle_readable", "local_expiry", "pool_close")
+        ]
+        row = {
+            "http_attempts": [
+                {"pool_events": events[:2], "returned_idle": False},
+                {
+                    "pool_events": events[2:],
+                    "returned_idle": False,
+                    "connection_close": True,
+                },
+            ],
+            "pool_events": events[2:],
+        }
+        self.assertEqual(clean(row), row)
+        self.assertEqual(
+            pool_counts([row]),
+            dict.fromkeys(
+                [
+                    "reused",
+                    "idle_readable",
+                    "local_expiry",
+                    "pool_close",
+                    "connection_close",
+                    "not_returned",
+                ],
+                1,
+            ),
+        )
+        with self.assertRaises(ValueError):
+            clean({"pool_events": [{"reason": "unexpected text"}]})
+        model = "gpt-6.2-sol"
+        request = {
+            "success": True,
+            "protocol": "WS",
+            "high": True,
+            "high_ack": True,
+            "store_false": True,
+            "model_ack": model,
+            "terminal": "completed",
+            "events": [],
+            "event_count": 0,
+            "prewarm_hit": False,
+            "reused": False,
+        }
+        warm = {"sockets": [{"success": True}], "hits": 0, "success": False}
+        turn = {
+            "arm": "G",
+            "model": model,
+            "requests": [request],
+            "warmup": warm,
+            "ok": False,
+        }
+        check_observations([clean(turn)])
+        with self.assertRaises(ValueError):
+            check_observations([{**turn, "ok": True}])
+        check_observations(
+            [{**turn, "ok": True, "warmup": {"sockets": warm["sockets"]}}]
+        )
+        request.update(prewarm_hit=True, reused=True)
+        with self.assertRaises(ValueError):
+            check_observations([turn])
+        warm.update(hits=1, success=True)
+        check_observations([{**turn, "ok": True}])
+
     async def test_idle_reuse_expiry_peer_disconnect_and_retry_reset(self):
         wires = []
 

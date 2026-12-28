@@ -184,6 +184,7 @@ def clean(value, key=""):
         "request_hash": "[a-f0-9]{64}",
         "model": r"gpt-6\.[23]-(sol|astra)",
         "model_ack": r"gpt-6\.[23]-(sol|astra)|other",
+        "reason": "local_expiry|idle_readable|pool_close|reused",
         "failed_phase": "connect|proxy_tls|proxy_connect|tls|send_headers|send_body|headers",
         "protocol": r"HTTP(/1\.1|/2)?|WS",
         "part": "chat|essay|long|lookup|followup|leg[1-3]|left|right|drawing|detail|card_tool|lead|handshake|first|next|idle|image|prepare|generate",
@@ -297,7 +298,19 @@ def check_observations(rows):
     for t in rows:
         arm = t["arm"]
         requests = t["requests"]
-        if not requests or t["ok"] != all(r["success"] for r in requests):
+        warm = t.get("warmup", {})
+        success = all(r["success"] for r in requests)
+        if "hits" in warm:
+            sockets = warm["sockets"]
+            hits = sum(
+                bool(r.get("prewarm_hit") and r.get("reused"))
+                for r in requests[: len(sockets)]
+            )
+            matched = all(s["success"] for s in sockets) and hits == len(sockets)
+            if not sockets or hits != warm["hits"] or matched != warm["success"]:
+                raise ValueError("Inconsistent prewarm result")
+            success = success and matched
+        if not requests or t["ok"] != success:
             raise ValueError("Inconsistent turn status")
         expected = "HTTP/2" if arm == "C" else "HTTP/1.1" if arm in "ABHKLZ" else "WS"
         for r in requests:
@@ -379,6 +392,8 @@ def turn(t):
         "fallback": any(r["fallbacks"] for r in requests),
         "interrupted": any(r["interrupted"] for r in requests),
         "warmup_ms": warm.get("elapsed_ms"),
+        "warmup_hits": warm.get("hits"),
+        "warmup_success": warm.get("success"),
         "paid_elapsed_ms": round(warm.get("elapsed_ms", 0) + t["elapsed_ms"], 3),
         "request_hash": signature(requests),
         "initial_hash": signature(
@@ -896,6 +911,16 @@ def package(rows, folder, local, font=None):
     write_csv(folder / "requests.csv", requests)
     write_csv(folder / "handshakes.csv", sockets)
     write_csv(folder / "http_attempts.csv", http_attempts(rows))
+    write_csv(
+        folder / "pool_events.csv",
+        (
+            {**ids(t), "request": index, "attempt": number, **event}
+            for t in rows
+            for index, r in enumerate(t["requests"], 1)
+            for number, attempt in enumerate(r.get("http_attempts", ()), 1)
+            for event in attempt.get("pool_events", ())
+        ),
+    )
     write_csv(
         folder / "summary.csv",
         itertools.chain(
