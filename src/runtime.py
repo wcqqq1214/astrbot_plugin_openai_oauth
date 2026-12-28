@@ -188,6 +188,9 @@ def configure(context: Context, config: AstrBotConfig) -> None:
     global _context, _config_mgr, _local_codex_store, _credential_sealer
     global _remove_source_guard, _startup_error
     _context = context
+    oauth._catalog_cache_dir = (
+        Path(get_astrbot_plugin_data_path()) / _PLUGIN_NAME / "tiers"
+    )
     failures = []
     fields = None
     try:
@@ -260,10 +263,21 @@ def configure(context: Context, config: AstrBotConfig) -> None:
 _background: set[asyncio.Task] = set()
 
 
-def run_background(coroutine) -> None:
+_tier_preloads: set[tuple[int, str, str]] = set()
+
+
+def run_background(coroutine, *, preload: tuple[int, str, str] | None = None) -> None:
     """Keep detached maintenance independent of the current conversation."""
 
+    if preload is not None:
+        if preload in _tier_preloads:
+            coroutine.close()
+            return
+        _tier_preloads.add(preload)
+
     def done(task):
+        if preload is not None:
+            _tier_preloads.discard(preload)
         _background.discard(task)
         if not task.cancelled() and (error := task.exception()):
             logger.warning(

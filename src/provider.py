@@ -1493,7 +1493,10 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             if only and source != only:
                 continue
             if registry.service_tier(source) != "standard":
-                runtime.run_background(preload(source))
+                proxy = coordinator.source_settings(source)["proxy"] or ""
+                runtime.run_background(
+                    preload(source), preload=(id(coordinator), source, proxy)
+                )
         return only in sources
 
     async def _resolve_service_tier(
@@ -1513,6 +1516,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             settings["proxy"] or None,
             settings["originator"] or DEFAULT_ORIGINATOR,
             oauth.resolve_user_agent(settings["user_agent"]),
+            source_id=snapshot.source_id,
             transport_factory=(
                 (lambda: self.source_transport(snapshot))
                 if self._can_share_catalog_http()
@@ -1680,6 +1684,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 if not emitted_chunk and oauth.is_service_tier_rejection(
                     exc, service_tier
                 ):
+                    oauth.invalidate_tiers(snapshot.access_token, snapshot.account_id)
                     try:
                         account_name = str(
                             coordinator.source(source_id).get("name") or source_id

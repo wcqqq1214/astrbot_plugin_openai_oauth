@@ -199,6 +199,13 @@ class RoutingFixture(unittest.IsolatedAsyncioTestCase):
         self.output = []
         self.catalog_outcomes = []
         self.catalog_requests = []
+        self.enterContext(
+            patch.object(
+                oauth,
+                "_catalog_cache_dir",
+                Path(self.enterContext(TemporaryDirectory())),
+            )
+        )
         oauth._catalog_service_tiers.clear()
         oauth._catalog_fetch_failed_until.clear()
         oauth._catalog_fetch_tasks.clear()
@@ -2334,6 +2341,41 @@ class RoutingTests(RoutingFixture):
             json.loads(self.requests[1][1].content)["service_tier"], "ultrafast"
         )
 
+    async def test_tier_cache_survives_restart_until_expiry_or_rejection(self):
+        oauth._save_tiers("a", {"model": ("priority",)})
+        oauth._catalog_service_tiers.clear()
+        self.assertIsNone(oauth._cached_tiers("b"))
+        self.assertEqual(
+            await oauth.ensure_service_tier_catalog("model", "new-token", "a"),
+            ("priority",),
+        )
+        with patch.object(
+            oauth.time, "time", return_value=oauth.time.time() + oauth._TIER_TTL + 1
+        ):
+            self.assertIsNone(oauth._cached_tiers("a"))
+        oauth.invalidate_tiers("new-token", "a")
+        self.assertIsNone(oauth._cached_tiers("a"))
+
+    async def test_catalog_pending_and_failure_are_route_scoped(self):
+        async def lookup(source, proxy):
+            return await oauth.ensure_service_tier_catalog(
+                "model", "token", "a", proxy, source_id=source
+            )
+
+        with patch.object(
+            oauth, "_fetch_model_catalog", side_effect=httpx.ConnectError("offline")
+        ) as fetch:
+            await asyncio.gather(
+                lookup("one", "p"),
+                lookup("one", "p"),
+                lookup("two", "p"),
+                lookup("one", "q"),
+            )
+            self.assertEqual(fetch.await_count, 3)
+            await lookup("one", "p")
+            await lookup("two", "q")
+            self.assertEqual(fetch.await_count, 4)
+
     async def test_standard_skips_catalog_and_cold_start_shares_fetch_and_backoff(self):
         self.coordinator.default_source_factory = runtime._build_default_source_config
         await self.registry.migrate()
@@ -2365,7 +2407,8 @@ class RoutingTests(RoutingFixture):
             )
         ]
         await self.provider.initialize()
-        self.assertTrue(runtime._background)
+        await copy(self.provider).initialize()
+        self.assertEqual(len(runtime._background), 1)
         await asyncio.gather(
             *runtime._background, self.collect(public=True), self.collect(public=True)
         )

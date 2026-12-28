@@ -16,6 +16,7 @@ import os
 import platform
 import re
 import ssl
+import tempfile
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -312,9 +313,13 @@ def _catalog_model_id(item: dict) -> str:
 _CATALOG_FAILURE_COOLDOWN_SECONDS = 60.0
 _catalog_efforts: dict[str, tuple[str, ...]] = {}
 _catalog_audio: dict[str, bool] = {}
-_catalog_service_tiers: dict[str, dict[str, tuple[str, ...]]] = {}
-_catalog_fetch_failed_until: dict[str, float] = {}
-_catalog_fetch_tasks: dict[str, asyncio.Task[None]] = {}
+_TIER_TTL = 900
+_Tiers = dict[str, tuple[str, ...]]
+_Route = tuple[str, str, str]
+_catalog_cache_dir: Path | None = None
+_catalog_service_tiers: dict[str, tuple[float, _Tiers]] = {}
+_catalog_fetch_failed_until: dict[_Route, float] = {}
+_catalog_fetch_tasks: dict[_Route, asyncio.Task[None]] = {}
 _LocalCatalog = tuple[Path, int, dict[str, tuple[str, ...]], dict[str, bool]]
 _local_catalog: _LocalCatalog | None = None
 
@@ -433,6 +438,66 @@ def supports_audio(model: str, config: dict) -> bool:
     return model == "gpt-6.3-astra"
 
 
+def _tier_path(key: str) -> Path | None:
+    if not key or _catalog_cache_dir is None:
+        return None
+    return _catalog_cache_dir / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+
+
+def _cached_tiers(key: str) -> _Tiers | None:
+    now = time.time()
+    if key in _catalog_service_tiers:
+        expires, tiers = _catalog_service_tiers[key]
+        if now < expires:
+            return tiers
+        del _catalog_service_tiers[key]
+    if (path := _tier_path(key)) is None:
+        return None
+    try:
+        with path.open("rb") as f:
+            expires = os.fstat(f.fileno()).st_mtime + _TIER_TTL
+            if not now < expires <= now + _TIER_TTL:
+                return None
+            raw = json.load(f)
+        if not isinstance(raw, dict) or not all(
+            isinstance(ids, list) and all(isinstance(t, str) for t in ids)
+            for ids in raw.values()
+        ):
+            return None
+        tiers = {model: tuple(ids) for model, ids in raw.items()}
+        _catalog_service_tiers[key] = expires, tiers
+        return tiers
+    except (OSError, ValueError):
+        return None
+
+
+def _save_tiers(key: str, tiers: _Tiers) -> None:
+    _catalog_service_tiers[key] = time.time() + _TIER_TTL, tiers
+    if (path := _tier_path(key)) is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            try:
+                f.write(json.dumps(tiers).encode())
+                f.close()
+                os.replace(f.name, path)
+            finally:
+                Path(f.name).unlink(missing_ok=True)
+    except OSError:
+        logger.debug("Could not persist Codex service tiers")
+
+
+def invalidate_tiers(access_token: str, account_id: str) -> None:
+    key = _catalog_account_key(access_token, account_id)
+    _catalog_service_tiers.pop(key, None)
+    if (path := _tier_path(key)) is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("Could not remove stale Codex service tiers")
+
+
 async def ensure_service_tier_catalog(
     model: str,
     access_token: str,
@@ -441,15 +506,17 @@ async def ensure_service_tier_catalog(
     originator: str = DEFAULT_ORIGINATOR,
     user_agent: str = "",
     *,
+    source_id: str = "",
     transport_factory: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
 ) -> tuple[str, ...] | None:
     """Return cached or freshly fetched ``service_tier`` capabilities for ``account_id``."""
     key = _catalog_account_key(access_token, account_id)
-    if key in _catalog_service_tiers:
-        return _catalog_service_tiers[key].get(model)
-    if not key or time.monotonic() < _catalog_fetch_failed_until.get(key, 0.0):
+    if (tiers := _cached_tiers(key)) is not None:
+        return tiers.get(model)
+    route = (key, source_id, hashlib.sha256((proxy or "").encode()).hexdigest())
+    if not key or time.monotonic() < _catalog_fetch_failed_until.get(route, 0.0):
         return None
-    task = _catalog_fetch_tasks.get(key)
+    task = _catalog_fetch_tasks.get(route)
     if task is None:
 
         async def fetch() -> None:
@@ -479,20 +546,22 @@ async def ensure_service_tier_catalog(
                     type(exc).__name__,
                 )
             except Exception as exc:  # noqa: BLE001 - capability probe never refreshes or blocks dispatch
-                _catalog_fetch_failed_until[key] = (
+                _catalog_fetch_failed_until[route] = (
                     time.monotonic() + _CATALOG_FAILURE_COOLDOWN_SECONDS
                 )
                 logger.warning(
                     "OpenAI Codex capability catalog fetch failed: %s",
                     safe_error_summary(exc),
                 )
+            else:
+                _catalog_fetch_failed_until.pop(route, None)
             finally:
-                _catalog_fetch_tasks.pop(key, None)
+                _catalog_fetch_tasks.pop(route, None)
 
         task = asyncio.create_task(fetch())
-        _catalog_fetch_tasks[key] = task
+        _catalog_fetch_tasks[route] = task
     await asyncio.shield(task)
-    return _catalog_service_tiers.get(key, {}).get(model)
+    return (_cached_tiers(key) or {}).get(model)
 
 
 def extract_model_ids(data: Any) -> list[str]:
@@ -570,8 +639,7 @@ async def _fetch_model_catalog(
             raise
         data = resp.json()
         key = _catalog_account_key(access_token, account_id)
-        _catalog_service_tiers[key] = _catalog_service_tiers_by_model(data)
-        _catalog_fetch_failed_until.pop(key, None)
+        _save_tiers(key, _catalog_service_tiers_by_model(data))
         return data
     finally:
         if http_client is None:

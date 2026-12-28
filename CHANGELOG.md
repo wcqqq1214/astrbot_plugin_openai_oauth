@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.12.8] - 2026-12-28
+
+### 优化与修复
+
+- 按账号缓存模型档位能力 15 分钟，重启后可复用。服务端明确拒绝档位时清除缓存。
+- 同一来源的多个模型合并预加载，按来源和代理隔离进行中的目录请求与失败退避。
+
+### Improvements and fixes
+
+- Cache model tier capabilities per account for 15 minutes across restarts. Invalidate the cache on explicit tier rejection.
+- Coalesce provider preloads and isolate pending catalog requests and failure cooldowns by source and proxy.
+
 ## [v2.12.7] - 2026-12-28
 
 ### 优化与修复
