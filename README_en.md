@@ -156,7 +156,7 @@ Providers using the same account source can reuse idle HTTP connections. Switchi
 
 In `auto` mode, an advertised WebSocket size limit or an explicit size rejection before response creation is remembered in memory for that account source for 10 minutes. Oversized requests go directly over HTTP. Smaller requests and incremental turns can still reuse WebSockets. Changing credentials or the configured proxy clears the limit.
 
-After an observer receives tool arguments or a hosted tool starts, the plugin will not resend the request. In non-streaming mode, AstrBot discards chunks and may try a configured fallback model after an interruption. To avoid duplicate actions, use streaming or disable cross-model fallback in AstrBot.
+After an observer receives tool arguments or a hosted tool starts, the plugin will not resend the request. On compatible AstrBot runners, the plugin also blocks non-streaming fallback when delivery is uncertain. Explicit request rejections can still trigger fallback. If your runner lacks this protection, use streaming or disable cross-model fallback.
 
 For long generations, check the provider's `timeout`. HTTP measures inactivity between reads. WebSocket measures the time between application messages, and heartbeats do not reset that timer. One successful test had a gap of over 150 seconds between application events. Tool execution has its own timeout.
 

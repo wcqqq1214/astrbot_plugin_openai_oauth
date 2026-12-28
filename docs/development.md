@@ -50,8 +50,9 @@ is recorded independently so the next request can use an available account.
 
 On interruption before any public output, streaming clients receive one
 error chunk followed by a terminal error carrying the same text. Render the
-text once. AstrBot's non-streaming runner discards chunks and can still try
-a configured fallback provider on terminal errors.
+text once. On compatible non-streaming runners, the plugin marks uncertain
+delivery on the final error and restores the chunk signal only during fallback
+selection. Ordinary errors remain eligible for fallback.
 
 ## Local checks
 

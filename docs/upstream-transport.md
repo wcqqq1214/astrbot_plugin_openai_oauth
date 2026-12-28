@@ -49,7 +49,7 @@ HTTP/1.x 响应头明确带有 `Connection: close` 时，终态后直接关流�
 
 大小限制参考 [Magpie 的按字节降级](https://github.com/yetone/magpie/blob/214ed0ecd4d477e948cb81ed87daaaf7ae6cc6bd/internal/gateway/codex_socket.go#L165-L195) 和[发送前判断](https://github.com/yetone/magpie/blob/214ed0ecd4d477e948cb81ed87daaaf7ae6cc6bd/internal/gateway/codex_socket.go#L343-L371)。每个 Provider 按账号来源只记上限和单调时钟期限，10 分钟过期，凭证或配置的代理变化时清除。超限不计入连续连接故障，发送前判定超限也不拿走健康的空闲连接。已有连接仍遵守自身协商的上限。显式 `websocket` 模式遇到超限直接报错。
 
-如果尚未输出正文或推理分片就发生不可重放的中断，Provider 先交付一条可显示的错误分片，再以同一错误结束。已输出过分片则只交付错误终态。[AstrBot 流式路由回归](../tests/provider_routing_test.py)验证了工具预览后不会调用备用模型。非流式模式下，AstrBot 在路由层之前过滤分片，终态错误仍可能触发配置的跨模型回退。需要避免这种重发时，请使用流式模式或关闭框架的跨模型回退。
+如果尚未输出正文或推理分片就发生不可重放的中断，Provider 先交付一条可显示的错误分片，再以同一错误结束。已输出过分片则只交付错误终态。[AstrBot 流式路由回归](../tests/provider_routing_test.py)验证了工具预览后不会调用备用模型。非流式模式下，AstrBot 会在路由前过滤分片。若运行器提供两个回退钩子，插件会在选择备用模型时为交付状态不明的错误恢复分片信号，随后移除内部标记。明确拒绝请求的普通错误仍可回退。
 
 ## v2.12.1 回环对照
 
