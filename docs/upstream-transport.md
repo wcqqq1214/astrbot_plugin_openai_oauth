@@ -108,3 +108,15 @@ v2.12.1 在 [Magpie 的后续四个提交](https://github.com/yetone/magpie/comp
 | [codex_http1.go](https://github.com/yetone/magpie/blob/9484360ea8e7815ccba92c1ec9127c00dbb96632/internal/provider/codex_http1.go#L9-L22) | 选择 HTTP/1.1 以规避遇到过的 HTTP/2 重置和代理协议错误。这里单独验证实际协商和失败率。 |
 | [codex_warmup.go](https://github.com/yetone/magpie/blob/9484360ea8e7815ccba92c1ec9127c00dbb96632/internal/provider/codex_warmup.go#L3-L18) | 在额度窗口重置后主动发起请求。与提前握手用途不同，插件不实施此行为。 |
 | [codex_zstd.go](https://github.com/yetone/magpie/blob/9484360ea8e7815ccba92c1ec9127c00dbb96632/internal/provider/codex_zstd.go#L44-L95) | 对指定端点压缩 HTTP 请求体。压缩率、压缩耗时、首个有效输出和 token 分开计量。 |
+
+### HTTP/1.1 空闲连接诊断
+
+基准工具在一次 instrument 作用域内跟踪连接。每次 HTTP 尝试的 `returned_idle` 表示响应关闭后是否进入空闲状态；`connection_close` 表示服务端是否显式要求关闭。只有实际取回复用的连接才会写入 `connection_idle_ms`。每次尝试的 `pool_events` 记录本次观察到的连接池事件及其空闲毫秒数，`pool_counts` 在整轮汇总。
+
+- `reused` 表示空闲连接再次承接 POST。
+- `local_expiry` 表示池检查时已超过本地期限，期间对端也可能已经断开。
+- `idle_readable` 表示期限内 httpcore 发现空闲套接字可读而淘汰它。仅据此无法确定是哪一端断开。
+- `pool_close` 表示连接仍空闲时被关闭，未观测到上述过期判断。
+- `connection_close` 和 `not_returned` 分别表示有关闭头和无关闭头的响应未回池。
+
+一次清扫可能淘汰其他连接，不能把所有事件归因给当前请求。缺失字段表示没有对应观测。诊断仅安装在基准进程，不读取额外响应字节，不记录令牌、账号或代理地址。WebSocket 预热单独记录保留情况和实际发送命中数，未命中不计作预热成功。

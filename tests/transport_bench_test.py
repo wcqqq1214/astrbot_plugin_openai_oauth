@@ -6,7 +6,7 @@ import asyncio
 import json
 import sys
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -27,6 +27,146 @@ from src import provider as adapter
 
 
 class TransportBenchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_idle_reuse_expiry_peer_disconnect_and_retry_reset(self):
+        wires = []
+
+        async def handle(req):
+            wires.append(req.transport)
+            return web.Response(
+                text="ok",
+                headers={"Connection": "close"} if "close" in req.query else {},
+            )
+
+        app = web.Application()
+        app.router.add_post("/responses", handle)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        url = f"http://127.0.0.1:{runner.addresses[0][1]}/responses"
+        with ExitStack() as stack:
+            instrument(stack)
+            for lifetime in (60, 0.01):
+                async with httpx.AsyncClient(
+                    trust_env=False, limits=httpx.Limits(keepalive_expiry=lifetime)
+                ) as client:
+
+                    async def send(query=""):
+                        trace = Trace("test", clock())
+                        token = current.set(trace)
+                        try:
+                            await client.post(url + query, json={"input": []})
+                            return trace
+                        finally:
+                            current.reset(token)
+
+                    first = await send()
+                    self.assertTrue(first.row["returned_idle"])
+                    self.assertNotIn("pool_events", first.row)
+                    if lifetime == 60:
+                        reused = await send()
+                        self.assertTrue(reused.row["reused"])
+                        self.assertGreaterEqual(reused.row["connection_idle_ms"], 0)
+                        self.assertEqual(
+                            reused.row["pool_events"][0]["reason"], "reused"
+                        )
+                        wires[-1].close()
+                    await asyncio.sleep(0.04)
+                    missed = await send("?close")
+                    self.assertFalse(missed.row["reused"])
+                    self.assertFalse(missed.row["returned_idle"])
+                    self.assertTrue(missed.row["connection_close"])
+                    (event,) = missed.row["pool_events"]
+                    self.assertEqual(
+                        event["reason"],
+                        "idle_readable" if lifetime == 60 else "local_expiry",
+                    )
+                    self.assertGreater(event["idle_ms"], 20)
+                    self.assertNotIn("connection_idle_ms", missed.row)
+                    missed.request(b'{"input":[]}', "HTTP")
+                    self.assertNotIn("pool_events", missed.row)
+                    self.assertNotIn("returned_idle", missed.row)
+                    self.assertEqual(
+                        missed.row["http_attempts"][0]["pool_events"], [event]
+                    )
+
+    async def test_proxy_prewarm_only_counts_retained_and_used_socket(self):
+        import aiohttp
+        from run import prewarm
+
+        from src import codex_socket as ws
+        from src.credential_store import CredentialSnapshot
+
+        snap = CredentialSnapshot("local", "fake", "refresh", None, "test", None, None)
+        account = SimpleNamespace(snap=snap, source_settings=lambda _: {"proxy": ""})
+        p = object.__new__(adapter.ProviderOpenAICodex)
+
+        @asynccontextmanager
+        async def client(_):
+            yield SimpleNamespace(default_headers={})
+
+        p._source_client = client
+        pool = p._socket_pool
+        self.addAsyncCleanup(pool.close)
+        seen = []
+
+        class Wire:
+            closed = False
+
+            async def receive(self):
+                await asyncio.Event().wait()
+
+            async def close(self):
+                self.closed = True
+
+        async def connect(route):
+            seen.append(route)
+            return ws._Connection(
+                route.source,
+                route.owner,
+                route.scope,
+                Wire(),
+                asyncio.get_running_loop().time(),
+                tag=route.tag,
+            )
+
+        async def send(*args):
+            pass
+
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(adapter.runtime, "get_coordinator", return_value=account)
+            )
+            stack.enter_context(
+                patch.object(
+                    ws, "resolve_proxy", return_value="http://proxy.invalid:8080"
+                )
+            )
+            stack.enter_context(
+                patch.object(aiohttp.ClientWebSocketResponse, "send_str", send)
+            )
+            instrument(stack)
+            stack.enter_context(patch.object(pool, "_connect", connect))
+            result = await prewarm(p, account, "test", "session", 1)
+            self.assertTrue(result["sockets"][0]["success"])
+            route = seen[-1]
+            self.assertEqual(route.proxy, "http://proxy.invalid:8080")
+            self.assertEqual(route.tag, adapter.login_tag(snap))
+            self.assertEqual(
+                route.owner, adapter.digest([route.tag.hex(), route.proxy])
+            )
+            trace = Trace("test", clock())
+            stack.callback(current.reset, current.set(trace))
+            conn = pool._find_idle(route)
+            self.assertIsNotNone(conn)
+            await aiohttp.ClientWebSocketResponse.send_str(conn.ws, "{}")
+            self.assertTrue(trace.row["prewarm_hit"])
+            await aiohttp.ClientWebSocketResponse.send_str(conn.ws, "{}")
+            self.assertFalse(trace.row["prewarm_hit"])
+            with patch.object(pool, "_keep", return_value=None):
+                result = await prewarm(p, account, "test", "session", 1)
+                self.assertFalse(result["sockets"][0]["success"])
+
     async def test_decoder_controls_share_bytes_and_drain_through_done(self):
         sockets = []
         bodies = []

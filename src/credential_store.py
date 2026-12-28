@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import math
 import time
@@ -134,6 +135,30 @@ class CredentialSnapshot:
     cooldown_until: int | None
     cooldown_reason: str | None
     credential_origin: str = "plugin"
+
+    _login_digest: bytes | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+
+    @property
+    def login_digest(self) -> bytes:
+        # The cache is local to this immutable snapshot. replace() starts fresh.
+        cached = self._login_digest
+        if cached is None:
+            cached = hashlib.sha256(
+                json.dumps(
+                    [
+                        self.credential_origin,
+                        self.account_id,
+                        self.access_token,
+                        self.refresh_token,
+                    ],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode()
+            ).digest()
+            object.__setattr__(self, "_login_digest", cached)
+        return cached
 
     def is_access_token_expired(self, now: float | None = None) -> bool:
         return self.expires is not None and self.expires <= (now or time.time())

@@ -15,11 +15,13 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from functools import wraps
 from unittest.mock import patch
+from weakref import WeakKeyDictionary, WeakSet
 
 import aiohttp
 import httpx
 import psutil
 from httpcore._async.connection_pool import AsyncPoolRequest
+from httpcore._async.http11 import AsyncHTTP11Connection
 from httpcore._async.http_proxy import AsyncTunnelHTTPConnection
 from httpcore._backends.anyio import AnyIOStream
 from openai import AsyncStream
@@ -31,6 +33,7 @@ from src import codex_socket
 clock = time.perf_counter
 current = ContextVar("trace", default=None)
 watching = {}
+prewarmed = WeakSet()
 protocols = {}
 KINDS = {
     "response.created": "created",
@@ -531,6 +534,7 @@ class Trace:
 def instrument(stack: ExitStack):
     """Use event-loop and library hooks without changing application payloads."""
     loop = asyncio.get_running_loop()
+    stack.callback(prewarmed.clear)
     stack.callback(watching.clear)
     stack.callback(protocols.clear)
 
@@ -607,6 +611,60 @@ def instrument(stack: ExitStack):
             trace.network(data, websocket=True)
         return original(self, data)
 
+    # Observe actual pool decisions, never probe by reading from the socket.
+    # A sweep may evict several unrelated connections. Keep the events distinct
+    # from the idle duration of the connection that actually served this POST.
+    idle_since = WeakKeyDictionary()
+    pending = WeakSet()
+
+    def record(conn, reason):
+        since = idle_since.pop(conn, None)
+        trace = current.get()
+        if since is None or trace is None or not trace._http:
+            return
+        elapsed = round((time.monotonic() - since) * 1000, 3)
+        events = trace._http.setdefault("pool_events", [])
+        events.append({"reason": reason, "idle_ms": elapsed})
+        trace.row["pool_events"] = events
+        if reason == "reused":
+            trace._http_fields(connection_idle_ms=elapsed)
+
+    @wrapper(AsyncHTTP11Connection, "has_expired")
+    def expired(original, self):
+        result = original(self)
+        if result and self in idle_since:
+            deadline = self._expire_at
+            timed_out = deadline is not None and time.monotonic() > deadline
+            record(self, "local_expiry" if timed_out else "idle_readable")
+        return result
+
+    @wrapper(AsyncHTTP11Connection, "aclose")
+    async def close_idle(original, self):
+        if self in idle_since:
+            record(self, "pool_close")
+        return await original(self)
+
+    @wrapper(AsyncHTTP11Connection, "handle_async_request")
+    async def checkout(original, self, request):
+        if request.method == b"POST" and current.get() is not None:
+            record(self, "reused")
+            pending.add(self)
+        else:
+            idle_since.pop(self, None)
+        return await original(self, request)
+
+    @wrapper(AsyncHTTP11Connection, "_response_closed")
+    async def release(original, self):
+        await original(self)
+        if self in pending:
+            pending.discard(self)
+            idle = self.is_idle()
+            if idle:
+                idle_since[self] = time.monotonic()
+            trace = current.get()
+            if trace and trace._http:
+                trace._http_fields(returned_idle=idle)
+
     @wrapper(AsyncTunnelHTTPConnection, "handle_async_request")
     async def tunnel(original, self, request, *args, **kwargs):
         trace = current.get()
@@ -629,6 +687,13 @@ def instrument(stack: ExitStack):
             )
             if "send_headers_ms" in trace._http:
                 trace._http_fields(reused="connect_start_ms" not in trace._http)
+            trace._http_fields(
+                connection_close="close"
+                in [
+                    token.strip().lower()
+                    for token in response.headers.get("connection", "").split(",")
+                ]
+            )
             trace.opened(response.headers)
             return response
         return await original(self, request, *args, **kwargs)
@@ -748,6 +813,9 @@ def instrument(stack: ExitStack):
             if trace.protocol is not None:
                 protocols[trace.protocol] = trace
             trace.request(data.encode(), "WS", getattr(trace, "logical", None))
+            trace.row["prewarm_hit"] = self in prewarmed
+            if trace.row["prewarm_hit"]:
+                prewarmed.discard(self)
             trace.row["send_start_ms"] = trace.now()
         try:
             result = await original(self, data, *args, **kwargs)

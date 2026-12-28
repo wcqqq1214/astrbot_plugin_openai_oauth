@@ -743,6 +743,19 @@ class WebSocketTests(RoutingFixture):
             self.upgrades[0]["authorization"], self.upgrades[1]["authorization"]
         )
 
+    async def test_http_after_ws_rotation_retires_without_proxy_lookup(self):
+        with patch.object(ws, "resolve_proxy", wraps=ws.resolve_proxy) as resolve:
+            await self.ask()
+            resolve.assert_called_once()
+            self.mode = "http_sse"
+            self.login["refresh_token"] += "-new"
+            await self.ask()
+            self.assertFalse(self.pool._idle)
+            resolve.assert_called_once()
+            self.mode = "auto"
+            await self.ask()
+            self.assertEqual(len(self.upgrades), 2)
+
     async def test_http_only_and_incremental_opt_out(self):
         self.mode = "http_sse"
         await self.ask()

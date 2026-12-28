@@ -166,6 +166,36 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(seen, ["response.output_text.delta", "response.completed"])
         return self.seen[-1]
 
+    async def test_http_does_not_allocate_sockets_or_resolve_ws_proxy(self):
+        from src import codex_socket
+
+        with patch.object(
+            codex_socket,
+            "resolve_proxy",
+            side_effect=AssertionError("HTTP performed a WebSocket lookup"),
+        ):
+            first, _ = await self.send(self.a)
+            second, _ = await self.send(self.b)
+            self.assertIs(first, second)
+            self.assertFalse(self.coordinator._socket_pools)
+            await self.a.terminate()
+            self.assertNotIn("_sockets", self.a.__dict__)
+            self.assertNotIn("_sockets", self.b.__dict__)
+
+    async def test_digest_is_bound_to_immutable_login(self):
+        snap = self.coordinator.read_snapshot("one")
+        tag = adapter.login_tag(snap)
+        self.assertIs(tag, adapter.login_tag(snap))
+        for name in (
+            "access_token",
+            "refresh_token",
+            "account_id",
+            "credential_origin",
+        ):
+            changed = replace(snap, **{name: "replacement"})
+            self.assertNotEqual(adapter.login_tag(changed), tag)
+        self.assertEqual(adapter.login_tag(replace(snap, expires=12)), tag)
+
     async def test_class_level_factory_keeps_its_own_clients_and_defaults(self):
         def factory(provider, _config):
             return adapter.httpx.AsyncClient(

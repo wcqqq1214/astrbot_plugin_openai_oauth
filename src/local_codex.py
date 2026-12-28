@@ -39,18 +39,7 @@ _UNSET = object()
 
 def login_tag(snapshot: CredentialSnapshot) -> bytes:
     """Identify one login generation without keeping raw tokens in the pool."""
-    return hashlib.sha256(
-        json.dumps(
-            [
-                snapshot.credential_origin,
-                snapshot.account_id,
-                snapshot.access_token,
-                snapshot.refresh_token,
-            ],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode()
-    ).digest()
+    return snapshot.login_digest
 
 
 @dataclass(repr=False)

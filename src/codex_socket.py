@@ -172,7 +172,7 @@ class SocketRoute:
         cls,
         *,
         source: str,
-        owner: bytes,
+        owner: bytes | None = None,
         session: bytes | None,
         model: str,
         token: str,
@@ -186,6 +186,10 @@ class SocketRoute:
         # aiohttp resolves wss_proxy separately from the HTTPS proxy used by
         # httpx. Keep the HTTP route, including explicit proxy credentials.
         proxy = resolve_proxy(proxy)
+        if owner is None:
+            if not isinstance(tag, bytes):
+                raise ValueError("Missing socket login generation")
+            owner = digest([tag.hex(), proxy])
         clean = {
             k.lower(): v
             for k, v in headers.items()

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections import Counter
 from contextlib import AsyncExitStack, ExitStack, aclosing
 from pathlib import Path
 from types import SimpleNamespace
@@ -219,11 +220,10 @@ def provider_for(mod, model, account, arm, *, timeout=120, prepared_tls=False):
 
 
 async def prewarm(provider, account, model, session, parallel):
-    from metrics import Trace, clock, current
+    from metrics import Trace, clock, current, prewarmed
 
     from src import codex_request
     from src import provider as adapter
-    from src.codex_socket import SocketRoute
 
     async def one(route):
         t = Trace("handshake", zero)
@@ -231,27 +231,31 @@ async def prewarm(provider, account, model, session, parallel):
         try:
             conn = await provider._socket_pool._connect(route)
             provider._socket_pool._keep(conn)
-            return {**t.row, "elapsed_ms": t.now(), "success": True}
+            return conn, {**t.row, "elapsed_ms": t.now()}
         finally:
             current.reset(token)
 
+    prewarmed.clear()
     zero = clock()
     snap = account.snap
     async with provider._source_client(snap) as client:
         key = codex_request.prompt_cache_key(session, {"model": model})
-        route = SocketRoute.create(
-            source="local",
-            owner=adapter._owner(snap, ""),
+        route = provider._socket_route(
+            snap,
             session=adapter._session_scope(session, session),
             model=model,
             headers={**client.default_headers, **codex_request.session_headers(key)},
-            proxy="",
             timeout=120,
-            token=snap.access_token,
             auto=False,
             incremental=False,
         )
-        measures = await asyncio.gather(*(one(route) for _ in range(parallel)))
+        opened = await asyncio.gather(*(one(route) for _ in range(parallel)))
+        measures = []
+        for conn, measurement in opened:
+            retained = conn in provider._socket_pool._idle and not conn.ws.closed
+            if retained:
+                prewarmed.add(conn.ws)
+            measures.append({**measurement, "success": retained})
     return {"elapsed_ms": round((clock() - zero) * 1000, 3), "sockets": measures}
 
 
@@ -430,6 +434,33 @@ async def run_trial(
     row["rss_end"] = proc.memory_info().rss
     row["fds_end"] = proc.num_fds()
     row["ok"] = all(r["success"] for r in row["requests"])
+    if warm:
+        warmup = row["warmup"]
+        first = row["requests"][: len(warmup["sockets"])]
+        warmup["hits"] = sum(
+            bool(r.get("prewarm_hit") and r.get("reused")) for r in first
+        )
+        warmup["success"] = all(r["success"] for r in warmup["sockets"]) and warmup[
+            "hits"
+        ] == len(warmup["sockets"])
+        row["ok"] = row["ok"] and warmup["success"]
+    events = [
+        event
+        for r in row["requests"]
+        for attempt in r.get("http_attempts", [])
+        for event in attempt.get("pool_events", [])
+    ]
+    counts = Counter(e["reason"] for e in events)
+    for request_row in row["requests"]:
+        for attempt in request_row.get("http_attempts", []):
+            if attempt.get("returned_idle") is False:
+                counts[
+                    "connection_close"
+                    if attempt.get("connection_close")
+                    else "not_returned"
+                ] += 1
+    if counts:
+        row["pool_counts"] = dict(counts)
     return row
 
 

@@ -140,15 +140,12 @@ async def generate(provider, account, model, session, zero, prime, variant):
         "prompt_cache_key": key,
     }
     async with provider._source_client(snap) as client:
-        route = socket.SocketRoute.create(
-            source="local",
-            owner=adapter._owner(snap, ""),
+        route = provider._socket_route(
+            snap,
             session=adapter._session_scope(session, session),
             model=model,
             headers={**client.default_headers, **codex_request.session_headers(key)},
-            proxy="",
             timeout=120,
-            token=snap.access_token,
             auto=False,
             incremental=False,
         )

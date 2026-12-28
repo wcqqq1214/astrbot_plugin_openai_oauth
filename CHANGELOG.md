@@ -1,5 +1,19 @@
 # Changelog
 
+## [v2.12.5] - 2026-12-28
+
+### 优化与修复
+
+- 默认 HTTP SSE 请求跳过 WebSocket 代理解析和连接池初始化。每份不可变凭证快照复用登录摘要，继续校验登录变化、代理和连接归属。
+- WebSocket 预热基准与真实请求共用路由逻辑，并核验首个请求是否命中预热连接。
+- HTTP/1.1 基准记录连接空闲时长、回池状态和淘汰原因。保留现有连接复用与增量解码。
+
+### Improvements and fixes
+
+- Skip WebSocket proxy resolution and pool setup on the default HTTP SSE path. Reuse the login digest within each immutable snapshot while retaining credential, proxy and ownership checks.
+- Use the same route for WebSocket prewarming and dispatch. Verify that the first request uses the prewarmed connection.
+- Record HTTP/1.1 idle durations, pool returns and retirement reasons in benchmarks. Keep connection reuse and incremental decoding enabled.
+
 ## [v2.12.4] - 2026-12-28
 
 ### 优化与修复

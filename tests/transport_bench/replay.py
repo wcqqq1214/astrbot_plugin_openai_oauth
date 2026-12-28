@@ -95,7 +95,13 @@ async def run():
     await server.setup()
     await web.TCPSite(server, "127.0.0.1", 0).start()
     base = f"127.0.0.1:{server.addresses[0][1]}"
-    login = SimpleNamespace(
+    from src.credential_store import CredentialSnapshot
+
+    login = CredentialSnapshot(
+        refresh_token="",
+        expires=None,
+        cooldown_until=None,
+        cooldown_reason=None,
         account_id="test",
         access_token="test",
         source_id="test",
@@ -104,7 +110,6 @@ async def run():
     provider = adapter.ProviderOpenAICodex(
         {"id": "test", "model": "test", "key": ""}, {}
     )
-    provider._socket_pool.bind("test", adapter._owner(login, ""))
     raw = provider._create_sse
     tool = FunctionTool(name="card", description="fixture", parameters={})
 

@@ -57,7 +57,6 @@ from .codex_socket import (
     SocketStatusError,
     StreamInterrupted,
     UnsupportedSocketRequest,
-    resolve_proxy,
     tls_context,
 )
 from .codex_stream import CodexStreamMixin, EmptyImageFollowupError, has_hosted_output
@@ -196,10 +195,6 @@ def _session_scope(session_id: Any, conversation_id: Any) -> bytes | None:
         ):
             return None
     return digest([session_id, conversation_id, origin, sender])
-
-
-def _owner(snapshot: CredentialSnapshot, proxy: str) -> bytes:
-    return digest([login_tag(snapshot).hex(), proxy])
 
 
 def _release_collected_owner(
@@ -484,7 +479,8 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         async with AsyncExitStack() as closing:
             closing.push_async_callback(super().terminate)
             closing.push_async_callback(self._transport_pool.release, self._http_owner)
-            closing.push_async_callback(self._socket_pool.close)
+            if sockets := self.__dict__.get("_sockets"):
+                closing.push_async_callback(sockets.close)
 
     def get_current_key(self) -> str:
         return self._bootstrap_access_token
@@ -561,8 +557,6 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 pool,
                 self._http_owner,
             )
-        if hasattr(coordinator, "register_socket_pool"):
-            coordinator.register_socket_pool(self._socket_pool)
         if previous is not None:
             async with AsyncExitStack() as closing:
                 if old_sockets is not None:
@@ -588,7 +582,8 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         env = {} if proxy else getproxies()
         route = digest(
             [
-                _owner(snapshot, proxy).hex(),
+                login_tag(snapshot).hex(),
+                proxy,
                 str(self.client.base_url),
                 *(env.get(k) for k in ("http", "https", "all", "no")),
             ]
@@ -655,9 +650,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             headers["chatgpt-account-id"] = snapshot.account_id
         proxy = settings["proxy"]
         tag = login_tag(snapshot)
-        self._socket_pool.bind(
-            snapshot.source_id, _owner(snapshot, resolve_proxy(proxy)), tag=tag
-        )
+        # An HTTP-only provider needs no WebSocket pool or proxy lookup.
+        if sockets := self.__dict__.get("_sockets"):
+            sockets.invalidate(snapshot.source_id, keep_tag=tag)
         try:
             async with self._transport_pool.lease(
                 snapshot.source_id,
@@ -753,6 +748,21 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         items = media_input.convert_messages(messages, convert)
         image_input.restore_original_detail(messages, items)
         return codex_request.shape_replayed_input(items)
+
+    def _socket_route(self, snapshot: CredentialSnapshot, **options) -> SocketRoute:
+        coordinator = runtime.get_coordinator()
+        route = SocketRoute.create(
+            source=snapshot.source_id,
+            token=snapshot.access_token,
+            proxy=coordinator.source_settings(snapshot.source_id)["proxy"],
+            tag=login_tag(snapshot),
+            **options,
+        )
+        pool = self._socket_pool
+        if hasattr(coordinator, "register_socket_pool"):
+            coordinator.register_socket_pool(pool)
+        pool.bind(route.source, route.owner, tag=route.tag)
+        return route
 
     async def _query_stream(
         self,
@@ -887,22 +897,16 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         route = None
         mode, incremental = runtime.transport_settings()
         if snapshot is not None and mode != "http_sse":
-            proxy = runtime.get_coordinator().source_settings(snapshot.source_id)[
-                "proxy"
-            ]
-            resolved_ws_proxy = resolve_proxy(proxy)
-            route = SocketRoute.create(
-                source=snapshot.source_id,
-                owner=_owner(snapshot, resolved_ws_proxy),
+            if validate is not None:
+                validate()
+            route = self._socket_route(
+                snapshot,
                 session=session_scope,
                 model=self._effective_model(payloads),
-                token=snapshot.access_token,
                 headers={**request_client.default_headers, **session_headers},
-                proxy=proxy,
                 timeout=self.timeout,
                 auto=mode == "auto",
                 incremental=incremental,
-                tag=login_tag(snapshot),
             )
 
         @asynccontextmanager
@@ -1386,7 +1390,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 or runtime.get_coordinator() is not coordinator
                 or binding is None
                 or self._transport_pool.binding(
-                    source_id, self._http_owner, self._http_fingerprint(current, proxy)
+                    source_id, self._http_owner, self._http_fingerprint(snapshot, proxy)
                 )
                 is not binding
             ):
