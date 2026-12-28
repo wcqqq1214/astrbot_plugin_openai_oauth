@@ -199,7 +199,7 @@ class ContinuationTests(unittest.TestCase):
             "id": "f1",
             "status": "completed",
             "name": "lookup",
-            "call_id": long_call_id,
+            "call_id": bounded_call_id,
             "arguments": '{"a":1,"b":"中"}',
         }
         tool_replayed = {
@@ -213,6 +213,12 @@ class ContinuationTests(unittest.TestCase):
             "call_id": bounded_call_id,
             "output": "ok",
         }
+        self.assertIsNone(
+            Continuation.completed(
+                self.request,
+                {**self.reply, "output": [{**tool_out, "call_id": long_call_id}]},
+            )
+        )
         reply = {**self.reply, "output": [reason_out, tool_out]}
         state = Continuation.completed(self.request, reply)
         self.assertIsNotNone(state)
@@ -243,5 +249,33 @@ class ContinuationTests(unittest.TestCase):
             Continuation.completed(
                 self.request,
                 {**self.reply, "output": [{**tool_out, "extra": "dropped"}]},
+            )
+        )
+
+    def test_numeric_precision_and_invalid_unicode_cannot_break_replay(self):
+        tool = {
+            "type": "function_call",
+            "name": "lookup",
+            "call_id": "f",
+            "arguments": '{"x":1.0}',
+        }
+        body = {
+            **self.request,
+            "input": [
+                *self.request["input"],
+                tool,
+                {"type": "function_call_output", "call_id": "f", "output": "ok"},
+            ],
+        }
+        for raw in ('{"x":1.00000000000000001}', '{"x":1e400}', r'{"x":"\ud800"}'):
+            with self.subTest(raw=raw):
+                state = Continuation.completed(
+                    self.request, {**self.reply, "output": [{**tool, "arguments": raw}]}
+                )
+                if state is not None:
+                    self.assertIs(state.extend(body), body)
+        self.assertIsNone(
+            Continuation.completed(
+                self.request, {**self.reply, "output": [{**tool, "call_id": "\ud800"}]}
             )
         )

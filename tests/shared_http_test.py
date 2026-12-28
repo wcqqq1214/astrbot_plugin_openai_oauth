@@ -584,9 +584,25 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.send(self.a)
         ephemeral_client = self.clients[0]
         await ephemeral.client.close()
+        registry = self.coordinator.http_transports
+        drop = registry.drop_owner
+        loops = []
+
+        def record_drop(owner):
+            loops.append(asyncio.get_running_loop())
+            drop(owner)
+
+        self.enterContext(patch.object(registry, "drop_owner", record_drop))
+        refs = [ephemeral]
         del ephemeral
-        gc.collect()
+
+        def collect():
+            refs.clear()
+            gc.collect()
+
+        await asyncio.to_thread(collect)
         await asyncio.sleep(0)
+        self.assertEqual(loops, [asyncio.get_running_loop()])
         await self.a.terminate()
         await self.b.terminate()
         self.assertTrue(ephemeral_client.is_closed)

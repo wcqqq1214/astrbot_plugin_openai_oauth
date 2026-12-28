@@ -22,10 +22,12 @@ def digest(value: Any) -> bytes:
     ).digest()
 
 
-def _bound_call_id(call_id: str) -> str:
-    if len(call_id) <= _CALL_ID_LIMIT:
-        return call_id
-    return hashlib.sha256(call_id.strip().encode()).hexdigest()
+def _exact_number(token: str) -> float | int:
+    # Reject any representation that would change during the JSON round trip.
+    value = float(token) if any(c in token for c in ".eE") else int(token)
+    if json.dumps(value, allow_nan=False) != token:
+        raise ValueError("Lossy JSON number")
+    return value
 
 
 def _unique_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -53,6 +55,8 @@ def _canonical_tool_arguments(raw: str) -> str:
             raw,
             object_pairs_hook=_unique_object_pairs,
             parse_constant=_reject_constant,
+            parse_float=_exact_number,
+            parse_int=_exact_number,
         )
     except (ValueError, RecursionError):
         return raw
@@ -98,7 +102,8 @@ def _replay(item: dict) -> dict | None:
             for k in ("name", "call_id", "arguments")
         ):
             return None
-        clean["call_id"] = _bound_call_id(clean["call_id"])
+        if len(clean["call_id"]) > _CALL_ID_LIMIT:
+            return None
         clean["arguments"] = _canonical_tool_arguments(clean["arguments"])
         return clean
     if kind != "message" or clean.get("role") != "assistant":
@@ -170,17 +175,25 @@ class Continuation:
             if not isinstance(item, dict) or (replay := _replay(item)) is None:
                 return None
             prefix.append(replay)
-        return cls(response_id, _properties(body), _items(prefix), len(prefix))
+        try:
+            response_id.encode()
+            return cls(response_id, _properties(body), _items(prefix), len(prefix))
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            # Continuation is optional. Never lose a completed response.
+            return None
 
     def extend(self, body: dict) -> dict:
         """Send only a nonempty extension of the exact previous request and reply."""
         items = body.get("input")
-        if (
-            not isinstance(items, list)
-            or len(items) <= self.count
-            or _properties(body) != self.properties
-            or _items(items[: self.count]) != self.prefix
-        ):
+        if not isinstance(items, list) or len(items) <= self.count:
+            return body
+        try:
+            if (
+                _properties(body) != self.properties
+                or _items(items[: self.count]) != self.prefix
+            ):
+                return body
+        except (ValueError, TypeError, RecursionError, OverflowError):
             return body
         return {
             **body,

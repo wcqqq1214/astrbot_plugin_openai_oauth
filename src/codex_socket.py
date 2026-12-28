@@ -423,6 +423,7 @@ class SocketPool:
         self._idle: dict[_Connection, asyncio.TimerHandle] = {}
         self._active: set[_Connection] = set()
         self._closing: set[asyncio.Task] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._cleanup_task: asyncio.Task | None = None
         self._closed = False
 
@@ -467,19 +468,19 @@ class SocketPool:
 
     def schedule_close(self) -> None:
         """Best-effort close when a Provider is garbage-collected without terminate()."""
-        if self._closed or self._cleanup_task is not None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
             return
         try:
-            loop = asyncio.get_running_loop()
+            loop.call_soon_threadsafe(self._start_close, context=Context())
         except RuntimeError:
-            self._closed = True
-            for timer in self._idle.values():
-                timer.cancel()
-            self._idle.clear()
+            # The owning event loop finished shutting down.
             return
-        if loop.is_closed():
-            self._closed = True
+
+    def _start_close(self) -> None:
+        if self._closed or self._cleanup_task is not None:
             return
+        loop = asyncio.get_running_loop()
         task = loop.create_task(self.close(), context=Context())
         self._cleanup_task = task
 
@@ -588,6 +589,7 @@ class SocketPool:
 
     async def _connect(self, route: SocketRoute) -> _Connection:
         if self._client is None:
+            self._loop = asyncio.get_running_loop()
             trace = aiohttp.TraceConfig()
             trace.on_request_redirect.append(_no_redirect)
             self._client = aiohttp.ClientSession(

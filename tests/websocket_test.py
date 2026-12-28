@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib
 import json
 import sys
 import unittest
+import weakref
 from contextlib import aclosing
 from pathlib import Path
 from types import SimpleNamespace
@@ -659,6 +661,69 @@ class WebSocketTests(RoutingFixture):
         ):
             await self.ask()
         self.assertFalse(self.messages or self.requests or self.pool._idle)
+
+    async def test_midflight_refresh_only_rotation_does_not_restore_old_socket(self):
+        self.replies = ["wait"]
+        task = asyncio.create_task(self.ask())
+        try:
+            async with asyncio.timeout(3):
+                await self.opened.wait()
+                self.login["refresh_token"] += "-rotated"
+                await self.ask()
+        finally:
+            self.release.set()
+            await task
+        self.assertEqual(len(self.pool._idle), 1)
+        self.assertEqual(next(iter(self.pool._idle)).owner, self.pool._owners["local"])
+        self.assertEqual(len(self.upgrades), 2)
+        self.assertEqual(next(iter(self.pool._idle)).tag, self.pool._tags["local"])
+        await self.ask()
+        self.assertEqual(len(self.upgrades), 2)
+
+    async def test_retained_provider_after_transport_restart(self):
+        await self.ask()
+        await self.coordinator.close_transports()
+        self.coordinator.http_transports = provider_module.TransportPool()
+        await self.ask()
+        self.assertIsNot(self.provider._socket_pool, self.pool)
+        self.assertEqual(len(self.upgrades), 2)
+
+    async def test_retained_provider_after_coordinator_replacement(self):
+        await self.ask()
+        other = copy.copy(self.coordinator)
+        other.http_transports = provider_module.TransportPool()
+        other._socket_pools = weakref.WeakSet()
+        self.addAsyncCleanup(other.close_transports)
+        with patch.object(runtime, "get_coordinator", return_value=other):
+            await self.ask()
+            self.assertTrue(self.pool._closed)
+            await self.coordinator.close_transports()
+            await self.ask()
+            self.assertEqual(len(self.upgrades), 2)
+            self.assertFalse(self.provider._socket_pool._closed)
+
+    async def test_forget_removes_login_digest(self):
+        snapshot = self.coordinator.read_snapshot("local")
+        self.assertEqual(
+            self.coordinator._identities["local"], provider_module.login_tag(snapshot)
+        )
+        self.login["refresh_token"] += "-new"
+        self.coordinator.read_snapshot("local")
+        self.assertIn("local", self.coordinator._stale_transports)
+        self.coordinator.forget("local")
+        self.assertNotIn("local", self.coordinator._identities)
+        self.assertNotIn("local", self.coordinator._stale_transports)
+
+    async def test_worker_thread_socket_cleanup(self):
+        await self.ask()
+        conn = next(iter(self.pool._idle))
+        client = self.pool._client
+        await asyncio.to_thread(self.pool.schedule_close)
+        async with asyncio.timeout(2):
+            while not client.closed or not conn.ws.closed:
+                await asyncio.sleep(0.005)
+        self.assertIsNone(conn.pending)
+        self.assertFalse(self.pool._idle)
 
     async def test_midflight_rotation_does_not_restore_old_socket(self):
         self.replies = ["wait"]

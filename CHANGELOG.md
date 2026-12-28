@@ -1,5 +1,19 @@
 # Changelog
 
+## [v2.12.4] - 2026-12-28
+
+### 优化与修复
+
+- 默认继续使用 HTTP SSE 和增量解码。同账号的模型目录查询和推理可复用连接，减少长流式响应的重复拼接，并按会话缓存图片缩放结果。
+- 修复仅刷新令牌变化、热重载和跨线程回收时的连接清理。登录标记只保留摘要，移除账号时清除相关状态。
+- WebSocket 续传遇到超长工具调用 ID 或无法无损匹配的参数时回退到完整历史。改进代理信息脱敏、流式错误处理和基准计时。
+
+### Improvements and fixes
+
+- Keep HTTP SSE and incremental decoding as defaults. Reuse connections for model discovery and inference within an account, reduce repeated stream concatenation and cache resized images per session.
+- Retire stale connections on refresh-token rotation and hot reload. Schedule cleanup on the owning event loop and clear login fingerprints when accounts are removed.
+- Fall back to full history for oversized tool call IDs or lossy argument matches in WebSocket continuations. Improve proxy redaction, stream error handling and benchmark timing.
+
 ## [v2.12.3] - 2026-12-27
 
 ### 优化与修复

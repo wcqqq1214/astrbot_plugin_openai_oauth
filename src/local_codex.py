@@ -211,9 +211,14 @@ class LocalCredentialCoordinator(CredentialCoordinator):
         self.http_transports = TransportPool()
         self._socket_pools: weakref.WeakSet[Any] = weakref.WeakSet()
         self._stale_transports: set[str] = set()
-        self._identities: dict[str, tuple[str, str, str, str]] = {}
+        self._identities: dict[str, bytes] = {}
         self._local_cooldowns: dict[str, tuple[int | None, str]] = {}
         self._view_secret = secrets.token_bytes(32)
+
+    def forget(self, source_id: str) -> None:
+        super().forget(source_id)
+        self._identities.pop(source_id, None)
+        self._stale_transports.discard(source_id)
 
     def register_socket_pool(self, pool: Any) -> None:
         """Track a provider's private WebSocket pool for lifecycle invalidation."""
@@ -391,12 +396,7 @@ class LocalCredentialCoordinator(CredentialCoordinator):
                 cooldown_until=cooldown[0],
                 cooldown_reason=cooldown[1],
             )
-        identity = (
-            snapshot.credential_origin,
-            snapshot.account_id,
-            snapshot.access_token,
-            snapshot.refresh_token,
-        )
+        identity = login_tag(snapshot)
         prior = self._identities.get(source_id)
         if prior != identity:
             self._usage_cache.pop(source_id, None)

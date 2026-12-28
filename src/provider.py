@@ -8,6 +8,7 @@ import time
 import weakref
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
+from contextvars import Context
 from copy import deepcopy
 from dataclasses import replace
 from functools import partial
@@ -198,9 +199,18 @@ def _session_scope(session_id: Any, conversation_id: Any) -> bytes | None:
 
 
 def _owner(snapshot: CredentialSnapshot, proxy: str) -> bytes:
-    return digest(
-        [snapshot.account_id, snapshot.access_token, snapshot.credential_origin, proxy]
-    )
+    return digest([login_tag(snapshot).hex(), proxy])
+
+
+def _release_collected_owner(
+    loop: asyncio.AbstractEventLoop, pool: TransportPool, owner: object
+) -> None:
+    # GC can run on a worker thread. Only mutate the registry on its own loop.
+    try:
+        loop.call_soon_threadsafe(pool.drop_owner, owner, context=Context())
+    except RuntimeError:
+        # The owning event loop has already shut down.
+        return
 
 
 def _same_login(left: CredentialSnapshot, right: CredentialSnapshot) -> bool:
@@ -519,8 +529,6 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         registry = getattr(coordinator, "http_transports", None)
         if not isinstance(registry, TransportPool):
             registry = None
-        if hasattr(coordinator, "register_socket_pool"):
-            coordinator.register_socket_pool(self._socket_pool)
         factory = getattr(
             self._create_http_client, "__func__", self._create_http_client
         )
@@ -530,28 +538,41 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             and _httpx_module() is httpx
             and callable(getattr(httpx.AsyncClient, "_transport_for_url", None))
         )
-        setup = (registry, factory, shared)
+        setup = (registry, factory, shared, id(coordinator))
+        previous = None
+        old_sockets = None
         if getattr(self, "_http_setup", None) != setup:
             previous = self.__dict__.get("_transports")
             prior_finalizer = self.__dict__.pop("_http_finalizer", None)
             if prior_finalizer is not None:
                 prior_finalizer.detach()
+            if previous is not None and getattr(self, "_http_setup", None) is not None:
+                old_sockets = self.__dict__.pop("_sockets", None)
+                if old_sockets is not None:
+                    self.__dict__.pop("_socket_finalizer").detach()
             self._http_setup = setup
             pool = registry or TransportPool()
             self._transports = pool
             self.__dict__["_http_finalizer"] = weakref.finalize(
-                self, pool.drop_owner, self._http_owner
+                self,
+                _release_collected_owner,
+                asyncio.get_running_loop(),
+                pool,
+                self._http_owner,
             )
-            if previous is not None:
-                await previous.release(self._http_owner)
-                if (
-                    self._http_setup != setup
-                    or getattr(self, "_terminated", False)
-                    or runtime.get_coordinator() is not coordinator
-                ):
-                    raise CredentialSourceError(
-                        "The Provider changed during acquisition."
-                    )
+        if hasattr(coordinator, "register_socket_pool"):
+            coordinator.register_socket_pool(self._socket_pool)
+        if previous is not None:
+            async with AsyncExitStack() as closing:
+                if old_sockets is not None:
+                    closing.push_async_callback(old_sockets.close)
+                closing.push_async_callback(previous.release, self._http_owner)
+            if (
+                self._http_setup != setup
+                or getattr(self, "_terminated", False)
+                or runtime.get_coordinator() is not coordinator
+            ):
+                raise CredentialSourceError("The Provider changed during acquisition.")
         if hasattr(coordinator, "providers") and hasattr(coordinator, "read_snapshot"):
             coordinator.providers.ensure_enabled(snapshot.source_id)
             if not snapshot.access_token or not _same_login(
@@ -567,7 +588,6 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         route = digest(
             [
                 _owner(snapshot, proxy).hex(),
-                snapshot.refresh_token,
                 str(self.client.base_url),
                 *(env.get(k) for k in ("http", "https", "all", "no")),
             ]
