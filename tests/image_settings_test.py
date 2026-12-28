@@ -69,7 +69,7 @@ class ImageSettingsTests(unittest.IsolatedAsyncioTestCase):
         if self.star:
             await self.star.terminate()
 
-    async def reload(self, name):
+    async def reload(self, name, *, config_only=False):
         self.assertEqual(name, NAME)
         await self.terminate()
         config = AstrBotConfig(config_path=str(self.path), schema=SCHEMA)

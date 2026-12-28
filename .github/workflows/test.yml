@@ -81,7 +81,7 @@ jobs:
             test_script: request_usage_test.py
           # Runtime view discovery happens before the dashboard lists plugin pages.
           - astrbot: 27fab8d8c1b4f91813682940c343fc32a9737303
-            test_script: login_test.py
+            test_script: login_test.py image_settings_test.py
     name: integration (AstrBot ${{ matrix.astrbot }})
     steps:
       - name: Checkout plugin
