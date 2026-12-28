@@ -56,11 +56,15 @@ from .codex_socket import (
     SocketPool,
     SocketRoute,
     SocketStatusError,
-    StreamInterrupted,
     UnsupportedSocketRequest,
     tls_context,
 )
-from .codex_stream import CodexStreamMixin, EmptyImageFollowupError, has_hosted_output
+from .codex_stream import (
+    CodexStreamMixin,
+    EmptyImageFollowupError,
+    StreamInterrupted,
+    has_hosted_output,
+)
 from .continuation import digest
 from .credential_store import (
     CredentialCooldownError,
@@ -234,6 +238,14 @@ class _RetryUnsent(RuntimeError):
     """Leave the framework retry loop and re-enter through the budget guard."""
 
 
+class _UnsentConnectError(httpx.ConnectError):
+    """Confirmed pre-send connection failure."""
+
+
+class _UnsentConnectTimeout(httpx.ConnectTimeout):
+    """Confirmed pre-send timeout."""
+
+
 class _ConnectTrace:
     """Require a failed dial or handshake on this exact HTTP attempt."""
 
@@ -242,6 +254,20 @@ class _ConnectTrace:
         self.connecting = None
         self.failed = None
         self.sending = False
+
+    def check_failure(self, exc, request):
+        if self.sending or self.failed is None or exc.__cause__ is not self.failed:
+            raise httpx.WriteError(
+                "Uncertain Codex request delivery", request=request
+            ) from exc
+        if isinstance(self.failed.__cause__, ssl.SSLCertVerificationError):
+            return
+        error = (
+            _UnsentConnectTimeout
+            if isinstance(exc, httpx.ConnectTimeout)
+            else _UnsentConnectError
+        )
+        raise error(str(exc), request=request) from exc
 
     async def __call__(self, name, info):
         phase, _, event = name.rpartition(".")
@@ -289,16 +315,7 @@ class _BorrowedTransport(httpx.AsyncBaseTransport):
         try:
             return await transport.handle_async_request(request)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            if (
-                progress.sending
-                or progress.failed is None
-                or exc.__cause__ is not progress.failed
-            ):
-                raise httpx.WriteError(
-                    "Uncertain Codex request delivery", request=request
-                ) from exc
-            if not isinstance(progress.failed.__cause__, ssl.SSLCertVerificationError):
-                exc._codex_unsent = True
+            progress.check_failure(exc, request)
             raise
         finally:
             if progress.previous is None:
@@ -998,7 +1015,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         mode == "http_sse"
                         and attempts < max_attempts
                         and attempts <= len(_UNSENT_DELAYS)
-                        and getattr(cause, "_codex_unsent", False)
+                        and isinstance(
+                            cause, (_UnsentConnectError, _UnsentConnectTimeout)
+                        )
                     ):
                         raise _RetryUnsent from None
                     raise
@@ -1781,4 +1800,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             message = messages.text("stream.interrupted", lang=reply_language)
             if not emitted:
                 yield LLMResponse(role="err", completion_text=message, is_chunk=True)
-            yield LLMResponse(role="err", completion_text=message)
+            failure = LLMResponse(role="err", completion_text=message)
+            if hasattr(failure, "finish_reason"):
+                failure.finish_reason = "delivery_unknown"
+            yield failure

@@ -106,6 +106,7 @@ class RoutingFixture(unittest.IsolatedAsyncioTestCase):
             [(r.role, r.is_chunk) for r in items],
             [("err", True), ("err", False)],
         )
+        self.assertEqual(items[-1].finish_reason, "delivery_unknown")
         self.assertTrue(items[0].completion_text)
         self.assertEqual(items[0].completion_text, items[-1].completion_text)
         self.assertFalse(any(item.tools_call_ids for item in items))

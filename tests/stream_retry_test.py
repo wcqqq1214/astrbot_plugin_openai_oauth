@@ -345,6 +345,20 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(output[-1].completion_text, "ok")
                 self.assertFalse(output[-1].tools_call_ids)
 
+                requests, output, error, delays = await self.run_stream(
+                    [[added, event], SUCCESS], tools=tools, limit=2
+                )
+                self.assertIsInstance(error, provider_module.StreamInterrupted)
+                self.assertEqual((len(requests), output, delays), (1, [], []))
+
+    async def test_clean_eof_without_terminal_never_looks_like_empty_completion(self):
+        for events in ([], [{"type": "response.created", "response": {"id": "r"}}]):
+            requests, output, error, delays = await self.run_stream(
+                [events, SUCCESS], limit=2
+            )
+            self.assertIsInstance(error, provider_module.StreamInterrupted)
+            self.assertEqual((len(requests), output, delays), (1, [], []))
+
     async def test_hosted_tools_prevent_retry(self):
         for exposed in (
             {"type": "response.output_item.added", "item": {"type": "web_search_call"}},

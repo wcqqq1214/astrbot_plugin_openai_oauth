@@ -12,6 +12,7 @@ import time
 from collections import Counter, deque
 from contextlib import ExitStack, asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import wraps
 from unittest.mock import patch
@@ -531,6 +532,25 @@ class Trace:
                 self._http_fields(headers_ms=now)
 
 
+@dataclass
+class _ConnectionTimes:
+    created: float
+    written: float | None = None
+    idle: float | None = None
+
+    def sample(self):
+        now = time.monotonic()
+        fields = {"age_ms": now - self.created}
+        if self.idle is not None:
+            fields["idle_ms"] = now - self.idle
+        if self.written is not None:
+            fields.update(
+                last_write_ms=self.written - self.created,
+                since_write_ms=now - self.written,
+            )
+        return {key: round(value * 1000, 3) for key, value in fields.items()}
+
+
 def instrument(stack: ExitStack):
     """Use event-loop and library hooks without changing application payloads."""
     loop = asyncio.get_running_loop()
@@ -614,36 +634,29 @@ def instrument(stack: ExitStack):
     # Observe actual pool decisions, never probe by reading from the socket.
     # A sweep may evict several unrelated connections. Keep the events distinct
     # from the idle duration of the connection that actually served this POST.
-    created = WeakKeyDictionary()
-    written = WeakKeyDictionary()
-    idle_since = WeakKeyDictionary()
+    timings = WeakKeyDictionary()
     pending = WeakSet()
 
     @wrapper(AsyncHTTP11Connection, "__init__")
     def create(original, self, *args, **kwargs):
         original(self, *args, **kwargs)
-        created[self] = time.monotonic()
+        timings[self] = _ConnectionTimes(time.monotonic())
 
     @wrapper(AsyncHTTP11Connection, "_send_request_body")
     async def write(original, self, request):
         await original(self, request)
-        if request.method == b"POST":
-            written[self] = time.monotonic()
+        if request.method == b"POST" and self in timings:
+            timings[self].written = time.monotonic()
 
     def record(conn, reason):
-        since = idle_since.pop(conn, None)
-        trace = current.get()
-        if since is None or trace is None or not trace._http:
+        timing = timings.get(conn)
+        if timing is None or timing.idle is None:
             return
-        now = time.monotonic()
-        times = {"idle_ms": round((now - since) * 1000, 3)}
-        if conn in created:
-            times["age_ms"] = round((now - created[conn]) * 1000, 3)
-            if conn in written:
-                times["last_write_ms"] = round(
-                    (written[conn] - created[conn]) * 1000, 3
-                )
-                times["since_write_ms"] = round((now - written[conn]) * 1000, 3)
+        times = timing.sample()
+        timing.idle = None
+        trace = current.get()
+        if trace is None or not trace._http:
+            return
         events = trace._http.setdefault("pool_events", [])
         events.append({"reason": reason, **times})
         trace.row["pool_events"] = events
@@ -653,7 +666,7 @@ def instrument(stack: ExitStack):
     @wrapper(AsyncHTTP11Connection, "has_expired")
     def expired(original, self):
         result = original(self)
-        if result and self in idle_since:
+        if result and self in timings and timings[self].idle is not None:
             deadline = self._expire_at
             timed_out = deadline is not None and time.monotonic() > deadline
             record(self, "local_expiry" if timed_out else "idle_readable")
@@ -661,8 +674,7 @@ def instrument(stack: ExitStack):
 
     @wrapper(AsyncHTTP11Connection, "aclose")
     async def close_idle(original, self):
-        if self in idle_since:
-            record(self, "pool_close")
+        record(self, "pool_close")
         return await original(self)
 
     @wrapper(AsyncHTTP11Connection, "handle_async_request")
@@ -670,8 +682,9 @@ def instrument(stack: ExitStack):
         if request.method == b"POST" and current.get() is not None:
             record(self, "reused")
             pending.add(self)
-        else:
-            idle_since.pop(self, None)
+        elif self in timings:
+            timings[self].idle = None
+            timings[self].written = None
         return await original(self, request)
 
     @wrapper(AsyncHTTP11Connection, "_response_closed")
@@ -680,8 +693,8 @@ def instrument(stack: ExitStack):
         if self in pending:
             pending.discard(self)
             idle = self.is_idle()
-            if idle:
-                idle_since[self] = time.monotonic()
+            if idle and self in timings:
+                timings[self].idle = time.monotonic()
             trace = current.get()
             if trace and trace._http:
                 trace._http_fields(returned_idle=idle)

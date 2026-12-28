@@ -16,7 +16,7 @@ from urllib.request import getproxies, proxy_bypass
 
 import aiohttp
 
-from .codex_stream import has_hosted_output
+from .codex_stream import StreamInterrupted, has_hosted_output
 from .continuation import Continuation, digest
 from .oauth import CODEX_BASE
 
@@ -72,10 +72,6 @@ class UnsupportedSocketRequest(RuntimeError):
 
 class _MessageTooLarge(UnsupportedSocketRequest):
     """Only messages at least this large need to use HTTP."""
-
-
-class StreamInterrupted(RuntimeError):
-    """Delivery is uncertain. Never retry an ambiguous send or partial response."""
 
 
 def _normalize_proxy_url(proxy: str) -> str:

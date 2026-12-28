@@ -202,6 +202,10 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((calls, len(self.seen)), (3, 1))
         self.assertEqual(result[-1].completion_text, "ok")
 
+    def assert_single_failed_dial(self, dial):
+        self.assertEqual(dial.await_count, 1)
+        self.assertFalse(self.seen)
+
     async def test_cancel_during_unsent_wait(self):
         async def wait(seconds):
             if seconds:
@@ -216,8 +220,7 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaises(asyncio.CancelledError),
         ):
             await self.chat()
-        self.assertEqual(dial.await_count, 1)
-        self.assertFalse(self.seen)
+        self.assert_single_failed_dial(dial)
 
     async def test_recheck_provider_after_failed_connect(self):
         async def retire(seconds):
@@ -233,8 +236,7 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaises(CredentialSourceError),
         ):
             await self.chat()
-        self.assertEqual(dial.await_count, 1)
-        self.assertFalse(self.seen)
+        self.assert_single_failed_dial(dial)
 
     async def test_proxy_tls_failure_requires_positive_trace_before_post(self):
         async def fail(transport, request):
@@ -274,7 +276,7 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
                     observer.await_count, len(methods) + int(with_start) + 1
                 )
                 self.assertEqual(
-                    getattr(caught.exception, "_codex_unsent", False),
+                    isinstance(caught.exception, adapter._UnsentConnectError),
                     expected is httpx.ConnectError,
                 )
 
@@ -286,8 +288,7 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaises(adapter.APIConnectionError),
         ):
             await self.chat(1)
-        self.assertEqual(dial.await_count, 1)
-        self.assertFalse(self.seen)
+        self.assert_single_failed_dial(dial)
 
     async def test_no_replay_when_response_headers_lost_after_post(self):
         original = httpx.AsyncHTTPTransport.handle_async_request

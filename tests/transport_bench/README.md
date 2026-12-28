@@ -133,3 +133,14 @@ uv run python "$bench/analyze.py" --main short,cards --validation tls \
 Each row in `turns.csv` is a turn. Join `requests.csv` on `id` and join the event and read tables on `id,part`. `aggregate.csv` covers the primary sample across scenes and `summary.csv` separates each case and request part. Timing fields ending in `_ms` use relative monotonic milliseconds. A request's `offset_ms` is relative to the turn. Browser timestamps use the browser's local start signal. G's advance handshake is excluded from the turn clock and included in `paid_*`. Empty fields are unavailable. HTTP event source indices refer to raw HTTPX chunks. HTTP/2 shared reads are deliberately excluded from the per-request network summaries.
 
 The sign of each matched difference is right arm minus left. `full_match` requires the entire ordered list of logical body digests to match. Initial-only matches retain early metrics, excluding later timings and token differences for diverging continuations. S18 deliberately compares one and two calls with the same generation input. `contrasts.csv` reports medians, P90 and an exploratory two-sided sign test over per-study, per-case, per-model block medians. Do not interpret individual deltas or adjacent repetitions as independent model trials.
+
+### HTTP/1.1 connection lifetime
+
+Each reuse or idle eviction in `pool_events.csv` measures monotonic milliseconds
+at the pool decision. The origin is creation of the HTTP/1.1 protocol object
+(after the TCP/TLS setup for HTTPS). `age_ms` is its age, `last_write_ms` is
+the offset of the last successful POST body write from that origin, and
+`since_write_ms` includes the time spent waiting for and reading the response.
+`idle_ms` starts only when the response releases the connection to the pool.
+An eviction timestamp describes detection, not when the peer actually closed.
+Only reuse populates the corresponding `connection_*` request fields.

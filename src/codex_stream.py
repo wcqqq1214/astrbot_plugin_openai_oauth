@@ -32,6 +32,10 @@ class _ArgumentObserver:
     on_delta: Callable[[object, str], bool | None]
 
 
+class StreamInterrupted(RuntimeError):
+    """Delivery is uncertain. Never retry an ambiguous send or partial response."""
+
+
 class EmptyImageFollowupError(EmptyModelOutputError):
     """An image was delivered, but its requested text is still missing."""
 
@@ -543,7 +547,7 @@ class CodexStreamMixin:
                 yield final
                 return
 
-        raise EmptyModelOutputError(
+        raise StreamInterrupted(
             f"Responses stream ended without a terminal event. response_id={response_id}"
         )
 
