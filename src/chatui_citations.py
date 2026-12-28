@@ -12,7 +12,7 @@ from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from functools import wraps
-from inspect import isasyncgenfunction, iscoroutinefunction, signature
+from inspect import isasyncgenfunction, iscoroutinefunction, signature, unwrap
 from itertools import accumulate
 from typing import Any
 from urllib.parse import urlsplit
@@ -511,7 +511,8 @@ def install() -> Callable[[], None]:
         else "_iter_llm_responses"
     )
     stream = getattr(runner, stream_name)
-    if not iscoroutinefunction(consume) or not isasyncgenfunction(stream):
+    # The fallback bridge wraps older runners in a synchronous dispatcher.
+    if not iscoroutinefunction(consume) or not isasyncgenfunction(unwrap(stream)):
         raise TypeError("WebChat citation hooks are unavailable")
     signature(consume).bind(None, None)
     if stream_name == "_recorded_responses":
