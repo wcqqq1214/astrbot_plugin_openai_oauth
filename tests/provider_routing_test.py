@@ -2362,19 +2362,23 @@ class RoutingTests(RoutingFixture):
                 "model", "token", "a", proxy, source_id=source
             )
 
-        with patch.object(
-            oauth, "_fetch_model_catalog", side_effect=httpx.ConnectError("offline")
-        ) as fetch:
-            await asyncio.gather(
-                lookup("one", "p"),
-                lookup("one", "p"),
-                lookup("two", "p"),
-                lookup("one", "q"),
+        self.catalog_outcomes = [
+            httpx.Response(200, json={"error": "offline"}) for _ in range(3)
+        ] + [
+            httpx.Response(
+                200, json={"models": [{"slug": "model", "service_tiers": []}]}
             )
-            self.assertEqual(fetch.await_count, 3)
-            await lookup("one", "p")
-            await lookup("two", "q")
-            self.assertEqual(fetch.await_count, 4)
+        ]
+        await asyncio.gather(
+            lookup("one", "p"),
+            lookup("one", "p"),
+            lookup("two", "p"),
+            lookup("one", "q"),
+        )
+        self.assertEqual(len(self.catalog_requests), 3)
+        self.assertIsNone(await lookup("one", "p"))
+        self.assertEqual(await lookup("two", "q"), ())
+        self.assertEqual(len(self.catalog_requests), 4)
 
     async def test_standard_skips_catalog_and_cold_start_shares_fetch_and_backoff(self):
         self.coordinator.default_source_factory = runtime._build_default_source_config
@@ -2409,6 +2413,8 @@ class RoutingTests(RoutingFixture):
         await self.provider.initialize()
         await copy(self.provider).initialize()
         self.assertEqual(len(runtime._background), 1)
+        self.provider.preload_tiers("other")
+        self.assertEqual(len(runtime._background), 2)
         await asyncio.gather(
             *runtime._background, self.collect(public=True), self.collect(public=True)
         )

@@ -1493,10 +1493,12 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             if only and source != only:
                 continue
             if registry.service_tier(source) != "standard":
-                proxy = coordinator.source_settings(source)["proxy"] or ""
-                runtime.run_background(
-                    preload(source), preload=(id(coordinator), source, proxy)
-                )
+                # Explicit login changes must re-read the active account.
+                key = None
+                if only is None:
+                    proxy = coordinator.source_settings(source)["proxy"] or ""
+                    key = (id(coordinator), source, proxy)
+                runtime.run_background(preload(source), preload=key)
         return only in sources
 
     async def _resolve_service_tier(

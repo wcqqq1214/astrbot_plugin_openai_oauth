@@ -639,7 +639,11 @@ async def _fetch_model_catalog(
             raise
         data = resp.json()
         key = _catalog_account_key(access_token, account_id)
-        _save_tiers(key, _catalog_service_tiers_by_model(data))
+        tiers = _catalog_service_tiers_by_model(data)
+        if tiers:
+            _save_tiers(key, tiers)
+        elif not extract_model_ids(data):
+            raise ValueError("Missing Codex model catalog")
         return data
     finally:
         if http_client is None:
