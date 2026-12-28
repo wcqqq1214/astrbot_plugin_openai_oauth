@@ -776,38 +776,66 @@ def test_effort_command() -> None:
 
 def test_plugin_page_assets() -> None:
     print("\n=== Plugin Page bridge assets ===")
-    page_root = os.path.join(os.path.dirname(__file__), "..", "pages", "providers")
-    plugin_root = os.path.join(os.path.dirname(__file__), "..")
-    from astrbot.dashboard.services.plugin_page_service import PluginPageService
+    from astrbot.dashboard.services import plugin_page_service as pages
+    from astrbot.dashboard.services.chat_service import ChatService
 
-    # Both legacy Pages and newer Views hosts must still discover Providers.
-    root = Path(plugin_root).resolve()
-    service = object.__new__(PluginPageService)
+    root = Path(__file__).resolve().parents[1]
+    page_root = root / "views" / "providers"
+    metadata = (root / "metadata.yaml").read_text(encoding="utf-8")
+    service = object.__new__(pages.PluginPageService)
     service.plugin_manager = SimpleNamespace(plugin_store_path=root.parent)
     meta = SimpleNamespace(
-        name="astrbot_plugin_openai_oauth", root_dir_name=root.name, reserved=False
+        name="astrbot_plugin_openai_oauth",
+        root_dir_name=root.name,
+        reserved=False,
+        activated=True,
+        views=[],
     )
-    remove = plugin.chatui_citations.install()
-    try:
-        entries = asyncio.run(service.discover_plugin_pages(meta))
+
+    if hasattr(ChatService, "get_chat_view"):
+        import yaml
+        from astrbot.core.message.interactive_ui import ViewSpec
+
+        manifest = yaml.safe_load(metadata)
+        meta.views = [ViewSpec(**v) for v in manifest["views"]]
+    if hasattr(pages, "local_views_root"):
+        from astrbot.core.star.runtime.in_process import discover_local_views
+        from astrbot.core.star.star import PluginRuntimeKind
+
+        meta.runtime_kind = PluginRuntimeKind.IN_PROCESS
+        meta.views = discover_local_views(root, meta.views)
         check(
-            [page.name for page in entries] == ["providers"],
-            "ChatUI image view preserves Providers discovery",
+            any(
+                v.name == "image_progress" and v.target == "chat_message"
+                for v in meta.views
+            ),
+            "Runtime preserves the image progress card",
         )
-    finally:
-        remove()
-    with open(os.path.join(page_root, "index.html"), encoding="utf-8") as source_file:
-        html = source_file.read()
-    with open(os.path.join(page_root, "app.js"), encoding="utf-8") as source_file:
-        app = source_file.read()
-    with open(os.path.join(page_root, "style.css"), encoding="utf-8") as source_file:
-        css = source_file.read()
-    with open(os.path.join(page_root, "strings.js"), encoding="utf-8") as source_file:
-        translations = source_file.read()
-    with open(
-        os.path.join(plugin_root, "metadata.yaml"), encoding="utf-8"
-    ) as meta_file:
-        metadata = meta_file.read()
+    original = pages.PluginPageService.discover_plugin_pages
+    with (
+        mock.patch.object(plugin.chatui_citations, "install", side_effect=TypeError),
+        runtime._install_dashboard_hooks(),
+    ):
+        entries = asyncio.run(service.serialize_plugin_pages(meta))
+        check(
+            [page["name"] for page in entries] == ["providers"],
+            "Only Providers appears in the sidebar",
+        )
+        asset = asyncio.run(
+            service.resolve_plugin_page_file(meta, "providers", "app.js")
+        )
+        check(
+            asset.samefile(page_root / "app.js"),
+            "Providers serves the bundled script",
+        )
+    check(
+        pages.PluginPageService.discover_plugin_pages is original,
+        "Page discovery restored on unload",
+    )
+    html = (page_root / "index.html").read_text(encoding="utf-8")
+    app = (page_root / "app.js").read_text(encoding="utf-8")
+    css = (page_root / "style.css").read_text(encoding="utf-8")
+    translations = (page_root / "strings.js").read_text(encoding="utf-8")
     check(
         'import { strings } from "./strings.js";' in app,
         "Plugin Page imports its translations as a module",

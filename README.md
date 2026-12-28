@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.10"><img src="https://img.shields.io/badge/version-2.12.10-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.10"></a>
+  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.11"><img src="https://img.shields.io/badge/version-2.12.11-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.11"></a>
   <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/wcqqq1214/astrbot_plugin_openai_oauth/test.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests" alt="Tests"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-%E2%89%A54.27.1-0EA5E9?style=flat-square" alt="AstrBot ≥ 4.27.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-%E2%89%A53.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python ≥ 3.12"></a>
@@ -38,7 +38,7 @@
 
 使用 ChatGPT 订阅内置的 Codex 额度，不消耗 OpenAI API 余额。需要 **AstrBot 4.27.1+** 和支持 Codex 的 ChatGPT 账号。
 
-**[v2.12.10 更新说明](CHANGELOG.md)**　默认 HTTP SSE 会复用同一账号和代理下的空闲连接，逐段解析回复。连续提问和调用工具时可减少重复建连，冷启动首问未见稳定提速。请求是否送达不明时，插件会停止自动重发，降低重复生成和执行工具的风险。无需更改配置。
+**[v2.12.11 更新说明](CHANGELOG.md)**　修复新版 AstrBot 中 Providers 账号管理入口消失的问题。升级后刷新管理面板即可，无需重新登录 ChatGPT。
 
 ## 快速开始
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.12.11] - 2026-12-29
+
+### 修复
+
+- 修复升级 AstrBot 后，侧栏中的 Providers 账号管理入口可能消失的问题。旧版 AstrBot 仍可打开账号管理页，图片生成进度卡不会单独出现在侧栏。
+- 更新后刷新管理面板即可，无需重新登录 ChatGPT 或修改配置。
+
+### Fixed
+
+- Restored the Providers account management page when it disappears from the sidebar after an AstrBot upgrade. Older versions retain the account page without listing the image progress card as a separate page.
+- Refresh the dashboard after updating. Existing ChatGPT sign-ins and settings are preserved.
+
 ## [v2.12.10] - 2026-12-29
 
 ### 自 v2.10.0 以来的变化
