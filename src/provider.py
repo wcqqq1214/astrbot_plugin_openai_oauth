@@ -538,7 +538,8 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             and _httpx_module() is httpx
             and callable(getattr(httpx.AsyncClient, "_transport_for_url", None))
         )
-        setup = (registry, factory, shared, id(coordinator))
+        loop = asyncio.get_running_loop()
+        setup = (registry, factory, shared, id(coordinator), loop)
         previous = None
         old_sockets = None
         if getattr(self, "_http_setup", None) != setup:
@@ -556,7 +557,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             self.__dict__["_http_finalizer"] = weakref.finalize(
                 self,
                 _release_collected_owner,
-                asyncio.get_running_loop(),
+                loop,
                 pool,
                 self._http_owner,
             )

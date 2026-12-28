@@ -580,6 +580,11 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
             {},
         )
         ephemeral.client.base_url = self.base
+        # A retained Provider can be initialized on a loop that later exits.
+        snapshot = self.coordinator.read_snapshot("one")
+        await asyncio.to_thread(
+            asyncio.run, ephemeral._bind_http_pool(self.coordinator, snapshot)
+        )
         await self.send(ephemeral)
         await self.send(self.a)
         ephemeral_client = self.clients[0]
