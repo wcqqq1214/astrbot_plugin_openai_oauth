@@ -482,7 +482,7 @@ def install(provider_type: str):
                 if (
                     response.role == "err"
                     and not response.is_chunk
-                    and getattr(response, "finish_reason", None) == "delivery_unknown"
+                    and getattr(response, "_codex_delivery_unknown", False)
                     and runner.provider.provider_config.get("type") == provider_type
                 ):
                     marker = copy(response)

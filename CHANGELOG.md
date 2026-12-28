@@ -1,5 +1,19 @@
 # Changelog
 
+## [v2.12.9] - 2026-12-28
+
+### 修复
+
+- 修复旧版 AstrBot 非流式展示时，交付状态不明仍可能切换备用模型的问题。
+- 防止 SSE 解压失败、托管工具启动后遭内容过滤或图片续问返回空结果时重复提交请求。
+- 账号自动轮换期间，若路由超时打断 WebSocket 发送，停止重发。
+
+### Fixes
+
+- Prevent fallback after uncertain delivery in non-streaming mode on older AstrBot versions.
+- Prevent replay on SSE decompression errors and on filtered or empty image follow-up responses after hosted tool activity.
+- Stop replay when the account routing deadline interrupts a WebSocket send.
+
 ## [v2.12.8] - 2026-12-28
 
 ### 优化与修复

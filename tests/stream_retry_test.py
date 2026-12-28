@@ -1126,7 +1126,7 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                 pass
         self.assertNotIsInstance(caught.exception, oauth.StreamEventError)
 
-    async def test_content_part_done_null_indices_and_empty_image_followup_preserved(
+    async def test_content_part_done_null_indices_and_hosted_followup(
         self,
     ):
         provider = object.__new__(provider_module.ProviderOpenAICodex)
@@ -1155,7 +1155,7 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(items[-1].completion_text, "hello")
 
-        # EmptyImageFollowupError after hosted output must propagate, not become StreamInterrupted.
+        # A new hosted action makes even an empty image follow-up unsafe to replay.
         hosted_empty = [
             {"type": "response.output_item.added", "item": {"type": "web_search_call"}},
             {
@@ -1173,15 +1173,14 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         }
-        with (
-            patch.object(
-                provider_module.image_generation,
-                "delivered_image_only",
-                return_value=False,
-            ),
-            self.assertRaises(provider_module.EmptyImageFollowupError),
+        with patch.object(
+            provider_module.image_generation, "delivered_image_only", return_value=False
         ):
-            await self.run_stream([hosted_empty], payload=image_input_payload, limit=1)
+            requests, _, error, _ = await self.run_stream(
+                [hosted_empty], payload=image_input_payload, limit=2
+            )
+        self.assertIsInstance(error, provider_module.StreamInterrupted)
+        self.assertEqual(len(requests), 1)
 
     async def test_streaming_concatenation_and_payload_isolation(self):
         caller_input = [{"role": "user", "content": "hi"}]

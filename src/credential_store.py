@@ -141,18 +141,22 @@ class CredentialSnapshot:
     )
 
     @property
+    def login_fields(self) -> tuple[str, str, str, str]:
+        return (
+            self.credential_origin,
+            self.account_id,
+            self.access_token,
+            self.refresh_token,
+        )
+
+    @property
     def login_digest(self) -> bytes:
         # The cache is local to this immutable snapshot. replace() starts fresh.
         cached = self._login_digest
         if cached is None:
             cached = hashlib.sha256(
                 json.dumps(
-                    [
-                        self.credential_origin,
-                        self.account_id,
-                        self.access_token,
-                        self.refresh_token,
-                    ],
+                    self.login_fields,
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ).encode()

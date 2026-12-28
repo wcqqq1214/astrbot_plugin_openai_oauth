@@ -28,6 +28,7 @@ from run import (
     append,
     provider_for,
     request,
+    socket_route,
 )
 
 
@@ -126,7 +127,6 @@ async def generate(provider, account, model, session, zero, prime, variant):
 
     from src import codex_request
     from src import codex_socket as socket
-    from src import provider as adapter
 
     key = codex_request.prompt_cache_key(session, {"model": model})
     snap = account.ensure_inference_available("local")
@@ -140,15 +140,7 @@ async def generate(provider, account, model, session, zero, prime, variant):
         "prompt_cache_key": key,
     }
     async with provider._source_client(snap) as client:
-        route = provider._socket_route(
-            snap,
-            session=adapter._session_scope(session, session),
-            model=model,
-            headers={**client.default_headers, **codex_request.session_headers(key)},
-            timeout=120,
-            auto=False,
-            incremental=False,
-        )
+        route = socket_route(provider, snap, client, model, session, key)
         conn = None
         rows = []
         parent = None

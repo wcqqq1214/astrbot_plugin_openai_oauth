@@ -19,6 +19,7 @@ import aiohttp
 from .codex_stream import StreamInterrupted, has_hosted_output
 from .continuation import Continuation, digest
 from .oauth import CODEX_BASE
+from .provider_routing import RequestBudget
 
 _STDLIB_PROXY_BYPASS = proxy_bypass
 _UNSET = object()
@@ -652,6 +653,7 @@ class SocketPool:
         route: SocketRoute,
         body: dict,
         validate: Callable[[], None] | None = None,
+        budget: RequestBudget | None = None,
     ) -> AsyncIterator[SocketStream | None]:
         """Yield None only when auto can safely fall back before sending a body."""
         if self._closed or self._owners.get(route.source) != route.owner:
@@ -730,6 +732,11 @@ class SocketPool:
             try:
                 async with asyncio.timeout(route.timeout):
                     await conn.ws.send_str(message)
+            except asyncio.CancelledError:
+                # The frame may already be on the wire while send_str drains.
+                if budget is not None:
+                    budget.cancelled_during_send = True
+                raise
             except (aiohttp.ClientError, OSError, RuntimeError):
                 raise StreamInterrupted("Codex WebSocket send failed.") from None
             stream = SocketStream(conn, route, body, wire.get("previous_response_id"))

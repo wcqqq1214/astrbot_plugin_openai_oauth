@@ -650,6 +650,24 @@ class WebSocketTests(RoutingFixture):
         self.assertEqual(len(self.messages), 1)
         self.assertFalse(self.requests or self.pool._active or self.pool._idle)
 
+    async def test_routing_deadline_during_socket_write_blocks_fallback(self):
+        await self.registry.edit("local", routing_mode="auto")
+        send = ws.aiohttp.ClientWebSocketResponse.send_str
+
+        async def drain(socket, message):
+            await send(socket, message)
+            await self.opened.wait()
+            await asyncio.Event().wait()
+
+        self.replies = ["wait"]
+        with (
+            patch.object(ws.aiohttp.ClientWebSocketResponse, "send_str", drain),
+            patch.object(provider_module, "ROUTING_TIMEOUT_SECONDS", 0.6),
+        ):
+            self.assert_interrupted_stream(await self.public())
+        self.assertEqual(len(self.messages), 1)
+        self.assertFalse(self.requests or self.pool._active or self.pool._idle)
+
     async def test_shutdown_during_upgrade_does_not_start_http(self):
         async def stop(route):
             await self.pool.close()
@@ -1053,36 +1071,21 @@ class WebSocketTests(RoutingFixture):
     def test_resolve_proxy_matches_httpx_rules(self):
         self.assertEqual(ws.resolve_proxy("127.0.0.1:7890"), "http://127.0.0.1:7890")
         codex_ws = "wss://chatgpt.com/backend-api/codex/responses"
-        with (
-            patch.object(ws, "_URL", codex_ws),
-            patch.object(ws, "proxy_bypass", ws._STDLIB_PROXY_BYPASS),
-            patch.object(
-                ws,
-                "getproxies",
-                return_value={"https": "127.0.0.1:7890", "no": "https://chatgpt.com"},
-            ),
+        proxy = "127.0.0.1:7890"
+        for no_proxy, expected in (
+            ("https://chatgpt.com", ""),
+            ("localhost,*", ""),
+            (".chatgpt.com", "http://127.0.0.1:7890"),
         ):
-            self.assertEqual(ws.resolve_proxy(""), "")
-        with (
-            patch.object(ws, "_URL", codex_ws),
-            patch.object(ws, "proxy_bypass", ws._STDLIB_PROXY_BYPASS),
-            patch.object(
-                ws,
-                "getproxies",
-                return_value={"https": "127.0.0.1:7890", "no": "localhost,*"},
-            ),
-        ):
-            self.assertEqual(ws.resolve_proxy(""), "")
-        with (
-            patch.object(ws, "_URL", codex_ws),
-            patch.object(ws, "proxy_bypass", ws._STDLIB_PROXY_BYPASS),
-            patch.object(
-                ws,
-                "getproxies",
-                return_value={"https": "127.0.0.1:7890", "no": ".chatgpt.com"},
-            ),
-        ):
-            self.assertEqual(ws.resolve_proxy(""), "http://127.0.0.1:7890")
+            with (
+                self.subTest(no_proxy=no_proxy),
+                patch.object(ws, "_URL", codex_ws),
+                patch.object(ws, "proxy_bypass", ws._STDLIB_PROXY_BYPASS),
+                patch.object(
+                    ws, "getproxies", return_value={"https": proxy, "no": no_proxy}
+                ),
+            ):
+                self.assertEqual(ws.resolve_proxy(""), expected)
 
     async def test_proxy_407_strict_503_null_response_id_and_cooldown_reset(self):
         # ClientHttpProxyError(407) raises SocketStatusError(407) instead of SocketUnavailable.

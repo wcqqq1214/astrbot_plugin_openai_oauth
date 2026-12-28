@@ -219,11 +219,25 @@ def provider_for(mod, model, account, arm, *, timeout=120, prepared_tls=False):
     return provider
 
 
+def socket_route(provider, snap, client, model, session, key):
+    from src import codex_request
+    from src import provider as adapter
+
+    return provider._socket_route(
+        snap,
+        session=adapter._session_scope(session, session),
+        model=model,
+        headers={**client.default_headers, **codex_request.session_headers(key)},
+        timeout=120,
+        auto=False,
+        incremental=False,
+    )
+
+
 async def prewarm(provider, account, model, session, parallel):
     from metrics import Trace, clock, current, prewarmed
 
     from src import codex_request
-    from src import provider as adapter
 
     async def one(route):
         t = Trace("handshake", zero)
@@ -240,15 +254,7 @@ async def prewarm(provider, account, model, session, parallel):
     snap = account.snap
     async with provider._source_client(snap) as client:
         key = codex_request.prompt_cache_key(session, {"model": model})
-        route = provider._socket_route(
-            snap,
-            session=adapter._session_scope(session, session),
-            model=model,
-            headers={**client.default_headers, **codex_request.session_headers(key)},
-            timeout=120,
-            auto=False,
-            incremental=False,
-        )
+        route = socket_route(provider, snap, client, model, session, key)
         opened = await asyncio.gather(*(one(route) for _ in range(parallel)))
         measures = []
         for conn, measurement in opened:

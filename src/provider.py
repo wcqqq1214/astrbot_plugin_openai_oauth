@@ -215,13 +215,7 @@ def _release_collected_owner(
 
 
 def _same_login(left: CredentialSnapshot, right: CredentialSnapshot) -> bool:
-    return (
-        left.source_id == right.source_id
-        and left.credential_origin == right.credential_origin
-        and left.account_id == right.account_id
-        and left.access_token == right.access_token
-        and left.refresh_token == right.refresh_token
-    )
+    return left.source_id == right.source_id and left.login_fields == right.login_fields
 
 
 def _httpx_module():
@@ -1000,7 +994,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         @asynccontextmanager
         async def open_stream():
             if route is not None:
-                async with self._socket_pool.stream(route, body, validate) as events:
+                async with self._socket_pool.stream(
+                    route, body, validate, budget
+                ) as events:
                     if events is not None:
                         yield events
                         return
@@ -1039,7 +1035,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             try:
                 yield stream
                 completed = True
-            except (json.JSONDecodeError, UnicodeDecodeError):
+            except (json.JSONDecodeError, UnicodeDecodeError, httpx.DecodingError):
                 raise StreamInterrupted("Invalid Codex SSE frame.") from None
             except (APIError, httpx.TransportError, OSError) as exc:
                 # The SDK's internal close runs before control reaches our
@@ -1179,12 +1175,10 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                     windows = oauth.parse_rate_limit_headers(exc.headers)
                     if windows:
                         on_rate_limits(windows)
-                if isinstance(exc, EmptyImageFollowupError) or (
-                    isinstance(exc, RuntimeError)
-                    and "rejected by the provider content filter" in str(exc)
+                # Empty image follow-ups can be retried even after reasoning chunks.
+                if exposed and (
+                    not emitted_response or isinstance(exc, EmptyImageFollowupError)
                 ):
-                    raise
-                if exposed and not emitted_response:
                     # A hosted action or a delivered preview forbids replay.
                     # Still retire an exhausted account for future requests.
                     if (
@@ -1869,6 +1863,5 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             if not emitted:
                 yield LLMResponse(role="err", completion_text=message, is_chunk=True)
             failure = LLMResponse(role="err", completion_text=message)
-            if hasattr(failure, "finish_reason"):
-                failure.finish_reason = "delivery_unknown"
+            failure._codex_delivery_unknown = True
             yield failure
