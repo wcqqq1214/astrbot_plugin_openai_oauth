@@ -478,10 +478,21 @@ class RoutingTests(RoutingFixture):
         self.assertEqual(self.requested(), ["other", "local", "local", "other"])
 
     async def test_quota_fallback_deduplicates_and_uses_full_source_connection(self):
-        self.outcomes["local"] = ["quota"]
+        self.outcomes["local"] = [
+            httpx.Response(
+                429,
+                json={
+                    "error": {"code": "usage_limit_reached", "resets_at": 9999999999}
+                },
+            )
+        ]
         before = deepcopy(self.conf["provider"])
         await self.collect()
         self.assertEqual(self.requested(), ["local", "other"])
+        self.usage.assert_not_awaited()
+        self.assertEqual(
+            self.coordinator.read_snapshot("local").cooldown_until, 9999999999
+        )
         request = self.requests[-1][1]
         self.assertEqual(request.headers["chatgpt-account-id"], "b")
         self.assertEqual(request.headers["authorization"], "Bearer " + jwt("b"))
@@ -1313,18 +1324,16 @@ class RoutingTests(RoutingFixture):
         self.assertEqual(self.requested(), ["same"])
         self.refresh.assert_not_awaited()
 
-    async def test_quota_lookup_timeout_retains_provisional_cooldown(self):
+    async def test_quota_lookup_does_not_block_next_source(self):
         self.outcomes["local"] = ["quota"]
 
         async def wait_for_usage(*args):
             await asyncio.Event().wait()
 
         self.usage.side_effect = wait_for_usage
-        with (
-            patch.object(provider_module, "ROUTING_TIMEOUT_SECONDS", STARTUP_WINDOW),
-            self.assertRaises(provider_routing.RoutingExhaustedError),
-        ):
+        async with asyncio.timeout(STARTUP_WINDOW):
             await self.collect()
+        self.assertEqual(self.requested(), ["local", "other"])
         self.assertEqual(self.coordinator.account_view("local")["status"], "cooling")
         self.assertEqual(self.coordinator.account_view("same")["status"], "cooling")
 
@@ -1354,10 +1363,9 @@ class RoutingTests(RoutingFixture):
                 "_consume_stream",
                 new=rate_limited_after_open,
             ),
-            self.assertRaises(provider_routing.RoutingExhaustedError) as caught,
+            self.assertRaises(provider_module.StreamInterrupted),
         ):
             await self.collect()
-        self.assertEqual(caught.exception.reason, "startup_timeout")
         self.assertEqual(self.requested(), ["local", "other"])
 
     def test_replayed_history_fits_a_stateless_backend(self):
@@ -1709,6 +1717,34 @@ class RoutingTests(RoutingFixture):
         self.assertEqual(attempts, [self.provider])
         return output
 
+    async def test_nonstreaming_runner_stops_only_ambiguous_delivery(self):
+        self.addCleanup(runtime.astrbot_image_bridge.install(runtime.PROVIDER_TYPE))
+        self.provider.provider_config["type"] = runtime.PROVIDER_TYPE
+        fallback = copy(self.provider)
+        fallback.provider_config = {**self.provider.provider_config, "id": "backup"}
+        broken = httpx.Response(
+            200,
+            text="data: {invalid\n\n",
+            headers={"content-type": "text/event-stream"},
+        )
+        for outcome, expected, count in ((broken, "err", 1), (400, "assistant", 2)):
+            self.requests.clear()
+            self.outcomes["local"] = [outcome]
+            runner = ToolLoopAgentRunner()
+            await runner.reset(
+                self.provider,
+                ProviderRequest(prompt="test"),
+                ContextWrapper(context=None),
+                FunctionToolExecutor(),
+                BaseAgentRunHooks(),
+                streaming=False,
+                fallback_providers=[fallback],
+            )
+            async for _ in runner.step():
+                pass
+            self.assertEqual(len(self.requests), count)
+            self.assertEqual(runner.final_llm_resp.role, expected)
+
     async def test_outer_astrbot_runner_does_not_fallback_after_partial_output(self):
         self.outcomes["local"] = ["partial"]
         self.provider._prepare_chat_payload = AsyncMock(
@@ -1816,12 +1852,9 @@ class RoutingTests(RoutingFixture):
 
     async def test_startup_timeout_is_shared_and_closes_transport(self):
         self.outcomes["local"] = ["wait"]
-        with (
-            patch.object(provider_module, "ROUTING_TIMEOUT_SECONDS", STARTUP_WINDOW),
-            self.assertRaises(provider_routing.RoutingExhaustedError) as ctx,
-        ):
-            await self.collect()
-        self.assertEqual(ctx.exception.reason, "startup_timeout")
+        with patch.object(provider_module, "ROUTING_TIMEOUT_SECONDS", STARTUP_WINDOW):
+            await self.collect(public=True)
+        self.assert_interrupted_stream(self.output)
         self.assertTrue(self.transports_released())
 
     async def test_auth_refresh_once_then_skip_until_reauthorization(self):
@@ -2331,6 +2364,15 @@ class RoutingTests(RoutingFixture):
                 json={"models": [{"slug": "test-model", "service_tiers": []}]},
             )
         ]
+        manager = SimpleNamespace(inst_map={"model": self.provider})
+        with patch.object(
+            runtime,
+            "get_context",
+            return_value=SimpleNamespace(provider_manager=manager),
+        ):
+            runtime.preload_tiers()
+            await asyncio.gather(*runtime._background)
+        self.assertEqual(len(self.catalog_requests), 1)
         await asyncio.gather(self.collect(public=True), self.collect(public=True))
         self.assertEqual(len(self.catalog_requests), 1)
         self.assertNotIn("service_tier", json.loads(self.requests[-1][1].content))

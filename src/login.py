@@ -203,6 +203,7 @@ async def _persist_login_credentials(
     source_id = source_id or registry.new_id()
     name = name or _default_account_name(creds)
     await registry.save_login(source_id, name, creds, creating=creating)
+    runtime.preload_tiers(source_id)
     return source_id, name
 
 

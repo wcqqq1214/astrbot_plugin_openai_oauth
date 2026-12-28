@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+from contextvars import Context as TaskContext
 from pathlib import Path
 from typing import Any
 
@@ -255,6 +257,59 @@ def configure(context: Context, config: AstrBotConfig) -> None:
     )
 
 
+_background: set[asyncio.Task] = set()
+
+
+def run_background(coroutine) -> None:
+    """Keep detached maintenance independent of the current conversation."""
+
+    def done(task):
+        _background.discard(task)
+        if not task.cancelled() and (error := task.exception()):
+            logger.warning(
+                "OpenAI Subscribe background lookup failed: %s", type(error).__name__
+            )
+
+    task = asyncio.create_task(coroutine, context=TaskContext())
+    _background.add(task)
+    task.add_done_callback(done, context=TaskContext())
+
+
+def preload_tiers(source_id: str | None = None) -> None:
+    """Share a capability lookup with the first turn of active fast-tier models."""
+    from .provider import ProviderOpenAICodex
+
+    manager = getattr(get_context(), "provider_manager", None)
+    if not manager:
+        return
+    coordinator = get_coordinator()
+
+    async def preload(provider, source):
+        try:
+            snapshot = coordinator.ensure_inference_available(source)
+        except CredentialError:
+            return
+        if snapshot.access_token and not snapshot.is_access_token_expired():
+            await provider._resolve_service_tier(
+                coordinator, snapshot, provider.get_model()
+            )
+
+    seen = set()
+    for provider in getattr(manager, "inst_map", {}).values():
+        if not isinstance(provider, ProviderOpenAICodex):
+            continue
+        try:
+            source = provider._source_id
+            if source in seen or (source_id and source_id != source):
+                continue
+            seen.add(source)
+            if coordinator.providers.service_tier(source) == "standard":
+                continue
+            run_background(preload(provider, source))
+        except CredentialError:
+            continue
+
+
 async def initialize(context: Context) -> None:
     """Migrate storage and replace model instances retained across plugin reloads."""
     global _remove_image_bridge, _remove_citation_bridge
@@ -296,6 +351,7 @@ async def initialize(context: Context) -> None:
     finally:
         if selected_id in instances:
             manager.curr_provider_inst = instances[selected_id]
+    preload_tiers()
     try:
         _remove_image_bridge = astrbot_image_bridge.install(PROVIDER_TYPE)
     except Exception as exc:  # noqa: BLE001 - optional image integration must not block chat
@@ -319,6 +375,11 @@ async def initialize(context: Context) -> None:
 
 async def close_http_transports() -> None:
     """Release shared routes and tracked sockets even when AstrBot retains models."""
+    tasks = [*_background, *oauth._catalog_fetch_tasks.values()]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
     if _credential_coordinator is not None:
         await _credential_coordinator.close_transports()
 

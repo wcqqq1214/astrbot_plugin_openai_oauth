@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import ssl
 import time
 import weakref
@@ -862,6 +863,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         service_tier: str | None = None,
         reply_language: str | None = None,
         before_attempt: Callable[[], None] | None = None,
+        budget: RequestBudget | None = None,
         validate: Callable[[], None] | None = None,
         snapshot: CredentialSnapshot | None = None,
         session_scope: bytes | None = None,
@@ -1008,6 +1010,12 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 stream = await self._create_sse(
                     request_client, dict(body), session_headers
                 )
+            except asyncio.CancelledError:
+                # Preserve external cancellation. Only our own startup deadline
+                # translates this into an ambiguous delivery.
+                if budget is not None:
+                    budget.cancelled_during_send = True
+                raise
             except (APIConnectionError, httpx.TransportError, OSError) as exc:
                 cause = exc.__cause__ if isinstance(exc, APIConnectionError) else exc
                 if isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout)):
@@ -1031,6 +1039,8 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             try:
                 yield stream
                 completed = True
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                raise StreamInterrupted("Invalid Codex SSE frame.") from None
             except (APIError, httpx.TransportError, OSError) as exc:
                 # The SDK's internal close runs before control reaches our
                 # teardown. It can mask a cancellation or an API rejection.
@@ -1182,7 +1192,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         and oauth.classify_codex_error(exc) == "usage_limit"
                     ):
                         try:
-                            await self._subscription_cooldown_error(snapshot)
+                            await self._subscription_cooldown_error(snapshot, exc)
                         except Exception as cooldown_exc:  # noqa: BLE001 - preserve the no-replay boundary
                             logger.warning(
                                 "Could not record the interrupted stream's quota limit: %s",
@@ -1274,39 +1284,48 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
     async def _subscription_cooldown_error(
         self,
         snapshot: CredentialSnapshot,
+        error: Exception,
+        *,
+        rotating: bool = False,
     ) -> CredentialCooldownError:
         coordinator = runtime.get_coordinator()
-        # Retain a conservative cooldown even if the quota lookup times out or
-        # the caller cancels while fetching a more precise reset time.
-        provisional = await coordinator.mark_cooling(
-            snapshot.source_id,
-            int(time.time()) + 300,
+        source = snapshot.source_id
+        reset = usage_service.quota_reset(error)
+        current = await coordinator.mark_cooling(
+            source,
+            reset or int(time.time()) + 300,
             expected_access_token=snapshot.access_token,
         )
-        cooldown_until: int | None = None
-        try:
-            usage = await coordinator.get_usage(
-                snapshot.source_id,
-                lambda current: usage_service.fetch_usage(current, attempts=2),
-                force_refresh=True,
-            )
-            cooldown_until = usage_service.cooldown_until_from_usage(usage)
-        except Exception as exc:  # noqa: BLE001 - a failed usage lookup is non-fatal
-            logger.warning(
-                "OpenAI Codex quota lookup after rate limit failed: %s",
-                oauth.safe_error_summary(exc),
-            )
-        if cooldown_until is None:
-            cooldown_until = provisional.cooldown_until or int(time.time()) + 300
-        persisted = await coordinator.mark_cooling(
-            snapshot.source_id,
-            cooldown_until,
-            expected_access_token=snapshot.access_token,
-        )
-        return CredentialCooldownError(
-            persisted.cooldown_until,
-            persisted.cooldown_reason,
-        )
+
+        async def refine():
+            try:
+                if not _same_login(snapshot, coordinator.read_snapshot(source)):
+                    return current
+                usage = await coordinator.get_usage(
+                    source,
+                    lambda login: usage_service.fetch_usage(login, attempts=2),
+                    force_refresh=True,
+                )
+                until = usage_service.cooldown_until_from_usage(usage)
+                if until and _same_login(snapshot, coordinator.read_snapshot(source)):
+                    return await coordinator.mark_cooling(
+                        source,
+                        until,
+                        expected_access_token=snapshot.access_token,
+                    )
+            except Exception as exc:  # noqa: BLE001 - keep the provisional cooldown
+                logger.warning(
+                    "OpenAI Codex quota lookup failed: %s",
+                    oauth.safe_error_summary(exc),
+                )
+            return current
+
+        if not reset and _same_login(snapshot, current):
+            if rotating:
+                runtime.run_background(refine())
+            else:
+                current = await refine()
+        return CredentialCooldownError(current.cooldown_until, current.cooldown_reason)
 
     async def _stream_with_current_credentials(
         self,
@@ -1421,6 +1440,8 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         failures.append((source_id, reason))
                 raise RoutingExhaustedError(failures) from None
         except TimeoutError:
+            if budget.cancelled_during_send:
+                raise StreamInterrupted("Codex request delivery uncertain.") from None
             if emitted:
                 raise
             raise RoutingExhaustedError(failures, "startup_timeout") from None
@@ -1562,6 +1583,7 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                             service_tier=service_tier,
                             conversation_id=conversation_id,
                             before_attempt=guard,
+                            budget=budget,
                             validate=validate,
                             snapshot=snapshot,
                             session_scope=session_scope,
@@ -1614,7 +1636,11 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         continue
                 error_kind = oauth.classify_codex_error(exc)
                 if error_kind == "usage_limit":
-                    cooldown_error = await self._subscription_cooldown_error(snapshot)
+                    cooldown_error = await self._subscription_cooldown_error(
+                        snapshot,
+                        exc,
+                        rotating=budget is not None and budget.remaining > 0,
+                    )
                     raise cooldown_error from exc
                 if not emitted_chunk and oauth.is_service_tier_rejection(
                     exc, service_tier

@@ -94,6 +94,24 @@ def format_usage(usage: dict) -> str:
     return "\n".join(lines)
 
 
+def quota_reset(error: Exception) -> int | None:
+    """Use only the rejected account's explicit quota reset information."""
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    windows = oauth.parse_rate_limit_headers(headers)
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        detail = body.get("error", body)
+        if isinstance(detail, dict):
+            windows.append(
+                {
+                    "used_percent": 100,
+                    "reset_at": detail.get("resets_at"),
+                    "reset_after_seconds": detail.get("resets_in_seconds"),
+                }
+            )
+    return cooldown_until_from_usage({"windows": windows})
+
+
 def cooldown_until_from_usage(usage: dict[str, Any]) -> int | None:
     """Wait for exhausted windows only; unrelated windows do not block requests."""
     reset_times: list[int] = []

@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.12.7] - 2026-12-28
+
+### 优化与修复
+
+- 在支持回退桥接的 AstrBot 中，非流式展示遇到投递结果未知的中断时，阻止备用模型重复生成。覆盖等待响应头时的路由超时和损坏的 SSE 帧。
+- 额度耗尽时优先读取响应中的重置时间，自动轮换时在后台补查用量。提前加载已启用加速档位的模型目录，标准档位不预取。
+
+### Improvements and fixes
+
+- Prevent fallback replay after uncertain delivery in non-streaming mode on compatible AstrBot runners. Handle routing deadlines during SSE dispatch and corrupt event frames.
+- Use quota reset hints and move missing usage lookups off the automatic failover path. Preload account capabilities for active fast-tier models only.
+
 ## [v2.12.6] - 2026-12-28
 
 ### 优化与修复

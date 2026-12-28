@@ -234,6 +234,13 @@ def install(provider_type: str):
             ),
         ]
     )
+    # Both hooks must be available so the internal marker never reaches the UI.
+    fallback_hooks = ("_iter_llm_responses", "_iter_llm_responses_with_fallback")
+    if all(
+        callable(getattr(ToolLoopAgentRunner, name, None)) for name in fallback_hooks
+    ):
+        for name in fallback_hooks:
+            targets.append((ToolLoopAgentRunner, name, name, name not in state))
     if hasattr(ToolLoopAgentRunner, "_resolve_tool_exec"):
         targets.append(
             (
@@ -265,6 +272,12 @@ def install(provider_type: str):
 
             @wraps(original)
             def dispatch(*args, **kwargs):
+                if (
+                    handler in fallback_hooks
+                    and args
+                    and getattr(args[0], "streaming", True)
+                ):
+                    return original(*args, **kwargs)
                 if state["active"] or handler == "sanitize":
                     return state[handler](original, *args, **kwargs)
                 return original(*args, **kwargs)
@@ -461,6 +474,29 @@ def install(provider_type: str):
             invocation,
         )
 
+    async def preserve_interrupt(original, runner, *args, **kwargs):
+        # Non-streaming AstrBot discards provider chunks before deciding whether
+        # to retry. Restore the delivery signal only for this plugin's errors.
+        async with aclosing(original(runner, *args, **kwargs)) as responses:
+            async for response in responses:
+                if (
+                    response.role == "err"
+                    and not response.is_chunk
+                    and getattr(response, "finish_reason", None) == "delivery_unknown"
+                    and runner.provider.provider_config.get("type") == provider_type
+                ):
+                    marker = copy(response)
+                    marker.is_chunk = True
+                    marker._codex_internal = True
+                    yield marker
+                yield response
+
+    async def hide_marker(original, runner, *args, **kwargs):
+        async with aclosing(original(runner, *args, **kwargs)) as responses:
+            async for response in responses:
+                if not getattr(response, "_codex_internal", False):
+                    yield response
+
     generation = object()
     handlers = {
         "active": True,
@@ -471,6 +507,8 @@ def install(provider_type: str):
         "resolve_video": resolve_video,
         "reset": reset,
         "search_step": search_step,
+        "_iter_llm_responses": preserve_interrupt,
+        "_iter_llm_responses_with_fallback": hide_marker,
         "assemble": assemble,
         "provider_tools": provider_tools,
         "sanitize": sanitize,

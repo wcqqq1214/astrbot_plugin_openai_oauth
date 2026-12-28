@@ -25,6 +25,7 @@ class RoutingBudgetError(CredentialError):
 @dataclass
 class RequestBudget:
     remaining: int
+    cancelled_during_send: bool = False
 
     def consume(self) -> None:
         if self.remaining <= 0:

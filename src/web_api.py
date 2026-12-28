@@ -333,6 +333,8 @@ async def _edit_provider(*, delete: bool) -> Any:
         )
         if delete:
             login.discard_sessions_for_source(source_id)
+        elif "service_tier" in body:
+            runtime.preload_tiers(source_id)
         result = {"status": "success"}
         if not delete:
             result["provider"] = coordinator.account_view(source_id)
