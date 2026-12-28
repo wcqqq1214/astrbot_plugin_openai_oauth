@@ -29,6 +29,8 @@ The benchmark follows [Magpie's distinction between first content and first text
 | `dispatches`, `sends` | Application send attempts and completed body writes. A failed TCP connection, CONNECT, TLS handshake or body write never counts as a completed send. |
 | `connect_ms`, `proxy_tls_ms`, `proxy_connect_ms`, `proxy_status` | HTTP TCP setup, optional outer HTTPS proxy handshake, tunnel request through its response headers and the proxy's status. The TCP span may include DNS. |
 | `tls_ms`, `headers_ms`, `status` | Duration of a completed target TLS handshake, timestamp of the POST response headers and application response code. No target TLS sample is recorded for a failed handshake or reused connection. |
+| `http_dispatch_ms`, `dispatch_to_sent_ms` | HTTPX send entry, then elapsed time until the POST body write completes. This span includes pool acquisition and any connection setup. |
+| `sent_to_headers_ms`, `headers_to_text_ms`, `text_to_provider_ms` | Body write to POST response headers, headers to first decoded nonblank text, then text to first Provider text callback. Network, proxy and upstream work overlap. Tool arguments and reasoning do not substitute for text. |
 | `sent_ms`, `created_ms` | Request body handed to the transport, then decoded `response.created`. Neither measures server queue time directly. |
 | `first_item_ms`, `first_reasoning_item_ms` | First output item and first reasoning item. An empty message or reasoning item alone does not count as content. |
 | `first_content_ms` | First nonblank text, refusal, reasoning, argument or custom tool input delta, or the start of a function or custom tool call. |

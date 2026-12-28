@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 INTERVALS = {
+    "dispatch_to_sent_ms": ("http_dispatch_ms", "sent_ms"),
+    "sent_to_headers_ms": ("sent_ms", "headers_ms"),
+    "headers_to_text_ms": ("headers_ms", "first_text_ms"),
+    "text_to_provider_ms": ("first_text_ms", "provider_text_ms"),
     "sent_to_created_ms": ("sent_ms", "created_ms"),
     "created_to_item_ms": ("created_ms", "first_item_ms"),
     "created_to_item_network_ms": ("created_network_ms", "first_item_network_ms"),

@@ -321,7 +321,9 @@ class TransportBenchTests(unittest.IsolatedAsyncioTestCase):
             times = [
                 row[k + "_ms"]
                 for k in (
+                    "http_dispatch",
                     "sent",
+                    "headers",
                     "created",
                     "first_item",
                     "first_content",
@@ -335,6 +337,13 @@ class TransportBenchTests(unittest.IsolatedAsyncioTestCase):
                 )
             ]
             self.assertEqual(times, sorted(times))
+            for field, start, end in (
+                ("dispatch_to_sent_ms", "http_dispatch_ms", "sent_ms"),
+                ("sent_to_headers_ms", "sent_ms", "headers_ms"),
+                ("headers_to_text_ms", "headers_ms", "first_text_ms"),
+                ("text_to_provider_ms", "first_text_ms", "provider_text_ms"),
+            ):
+                self.assertAlmostEqual(row[field], row[end] - row[start], places=3)
             self.assertLessEqual(row["drain_ms"], row["terminal_tail_ms"])
             self.assertEqual(row["first_content_ms"], row["first_text_ms"])
 
@@ -624,6 +633,8 @@ class ProxyTimingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("failed_phase", row)
         self.assertNotIn("proxy_connect_ms", row)
         self.assertNotIn("sent_to_created_ms", row)
+        self.assertNotIn("dispatch_to_sent_ms", row)
+        self.assertNotIn("sent_to_headers_ms", row)
         self.assertEqual(row["http_attempts"][0]["failed_phase"], "tls")
 
     async def test_sse_retry_resets_prior_attempt_events_and_clocks(self):
