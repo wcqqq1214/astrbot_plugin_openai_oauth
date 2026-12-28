@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.9"><img src="https://img.shields.io/badge/version-2.12.9-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.9"></a>
+  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.10"><img src="https://img.shields.io/badge/version-2.12.10-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.10"></a>
   <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/wcqqq1214/astrbot_plugin_openai_oauth/test.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests" alt="Tests"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-%E2%89%A54.27.1-0EA5E9?style=flat-square" alt="AstrBot ≥ 4.27.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-%E2%89%A53.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python ≥ 3.12"></a>
@@ -37,6 +37,8 @@
 ---
 
 Uses the Codex quota included with your ChatGPT subscription rather than an OpenAI API balance. Requires **AstrBot 4.27.1+** and a ChatGPT account with Codex access.
+
+**[What’s new in v2.12.10](CHANGELOG.md)**  Default HTTP SSE reuses idle connections for the same account and proxy and decodes replies incrementally. This saves connection setup on follow-ups and tool calls. Cold starts showed no consistent speedup. When delivery is uncertain, the plugin stops automatic retries to reduce duplicate replies and tool actions. No configuration changes are needed.
 
 ## Quick start
 
