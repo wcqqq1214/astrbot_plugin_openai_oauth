@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.12.6] - 2026-12-28
+
+### 优化与修复
+
+- 默认 HTTP SSE 在确认业务请求未写入、TCP 或 TLS 建连失败时，在原预算内最多快速重试两次，分别等待 250 毫秒和 1 秒。写入或读取时断线且结果不明时停止重放。
+- 基准测试记录 HTTP/1.1 连接年龄、上次请求体写完的相对时间、距写完的时长和响应结束后的空闲时长。
+
+### Improvements and fixes
+
+- Default HTTP SSE retries confirmed pre-send dial or handshake failures after 250 ms and 1 s within the original attempt budget. Ambiguous write and read failures stop replay.
+- Benchmarks report HTTP/1.1 connection age, the previous body write offset, time since that write and idle duration since response release.
+
 ## [v2.12.5] - 2026-12-28
 
 ### 优化与修复

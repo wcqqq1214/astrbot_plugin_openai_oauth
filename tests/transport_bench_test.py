@@ -137,6 +137,11 @@ class TransportBenchTests(unittest.IsolatedAsyncioTestCase):
                         reused = await send()
                         self.assertTrue(reused.row["reused"])
                         self.assertGreaterEqual(reused.row["connection_idle_ms"], 0)
+                        for key in ("age_ms", "last_write_ms", "since_write_ms"):
+                            self.assertEqual(
+                                reused.row["connection_" + key],
+                                reused.row["pool_events"][0][key],
+                            )
                         self.assertEqual(
                             reused.row["pool_events"][0]["reason"], "reused"
                         )
@@ -152,6 +157,12 @@ class TransportBenchTests(unittest.IsolatedAsyncioTestCase):
                         "idle_readable" if lifetime == 60 else "local_expiry",
                     )
                     self.assertGreater(event["idle_ms"], 20)
+                    self.assertGreaterEqual(event["since_write_ms"], event["idle_ms"])
+                    self.assertAlmostEqual(
+                        event["last_write_ms"] + event["since_write_ms"],
+                        event["age_ms"],
+                        delta=0.002,
+                    )
                     self.assertNotIn("connection_idle_ms", missed.row)
                     missed.request(b'{"input":[]}', "HTTP")
                     self.assertNotIn("pool_events", missed.row)

@@ -614,20 +614,41 @@ def instrument(stack: ExitStack):
     # Observe actual pool decisions, never probe by reading from the socket.
     # A sweep may evict several unrelated connections. Keep the events distinct
     # from the idle duration of the connection that actually served this POST.
+    created = WeakKeyDictionary()
+    written = WeakKeyDictionary()
     idle_since = WeakKeyDictionary()
     pending = WeakSet()
+
+    @wrapper(AsyncHTTP11Connection, "__init__")
+    def create(original, self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        created[self] = time.monotonic()
+
+    @wrapper(AsyncHTTP11Connection, "_send_request_body")
+    async def write(original, self, request):
+        await original(self, request)
+        if request.method == b"POST":
+            written[self] = time.monotonic()
 
     def record(conn, reason):
         since = idle_since.pop(conn, None)
         trace = current.get()
         if since is None or trace is None or not trace._http:
             return
-        elapsed = round((time.monotonic() - since) * 1000, 3)
+        now = time.monotonic()
+        times = {"idle_ms": round((now - since) * 1000, 3)}
+        if conn in created:
+            times["age_ms"] = round((now - created[conn]) * 1000, 3)
+            if conn in written:
+                times["last_write_ms"] = round(
+                    (written[conn] - created[conn]) * 1000, 3
+                )
+                times["since_write_ms"] = round((now - written[conn]) * 1000, 3)
         events = trace._http.setdefault("pool_events", [])
-        events.append({"reason": reason, "idle_ms": elapsed})
+        events.append({"reason": reason, **times})
         trace.row["pool_events"] = events
         if reason == "reused":
-            trace._http_fields(connection_idle_ms=elapsed)
+            trace._http_fields(**{f"connection_{k}": v for k, v in times.items()})
 
     @wrapper(AsyncHTTP11Connection, "has_expired")
     def expired(original, self):
@@ -668,7 +689,8 @@ def instrument(stack: ExitStack):
     @wrapper(AsyncTunnelHTTPConnection, "handle_async_request")
     async def tunnel(original, self, request, *args, **kwargs):
         trace = current.get()
-        if trace and request.extensions.get("trace") == trace.httpcore:
+        callback = request.extensions.get("trace")
+        if trace and getattr(callback, "previous", callback) == trace.httpcore:
             trace._tunnel = True
         return await original(self, request, *args, **kwargs)
 

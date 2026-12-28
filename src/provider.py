@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ssl
 import time
 import weakref
 from collections.abc import AsyncGenerator, Callable
@@ -32,7 +33,7 @@ from astrbot.core.provider.sources.request_retry import (
     retry_provider_request,
 )
 from astrbot.core.utils.config_number import coerce_int_config
-from openai import APIError, AsyncStream
+from openai import APIConnectionError, APIError, AsyncStream
 
 from . import (
     astrbot_image_bridge,
@@ -226,6 +227,47 @@ def _httpx_module():
     return getattr(_base_client, "httpx", httpx)
 
 
+_UNSENT_DELAYS = (0.25, 1.0)
+
+
+class _RetryUnsent(RuntimeError):
+    """Leave the framework retry loop and re-enter through the budget guard."""
+
+
+class _ConnectTrace:
+    """Require a failed dial or handshake on this exact HTTP attempt."""
+
+    def __init__(self, previous):
+        self.previous = previous
+        self.connecting = None
+        self.failed = None
+        self.sending = False
+
+    async def __call__(self, name, info):
+        phase, _, event = name.rpartition(".")
+        if phase in (
+            "connection.connect_tcp",
+            "connection.start_tls",
+            "proxy.start_tls",
+        ):
+            self.failed = None
+            if event == "started":
+                self.connecting = phase
+            else:
+                if event == "failed" and self.connecting == phase:
+                    self.failed = info.get("exception")
+                self.connecting = None
+        # A proxy CONNECT is not the upstream POST.
+        elif (
+            ".send_request_" in phase
+            and event == "started"
+            and getattr(info.get("request"), "method", None) != b"CONNECT"
+        ):
+            self.sending = True
+        if self.previous is not None:
+            await self.previous(name, info)
+
+
 class _BorrowedTransport(httpx.AsyncBaseTransport):
     """Forward only the wire request, never the owner's cookies or headers."""
 
@@ -235,7 +277,34 @@ class _BorrowedTransport(httpx.AsyncBaseTransport):
         self._select = router._transport_for_url
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        return await self._select(request.url).handle_async_request(request)
+        transport = self._select(request.url)
+        if (
+            type(transport) is not httpx.AsyncHTTPTransport
+            or request.method != "POST"
+            or not request.url.path.endswith("/responses")
+        ):
+            return await transport.handle_async_request(request)
+        progress = _ConnectTrace(request.extensions.get("trace"))
+        request.extensions["trace"] = progress
+        try:
+            return await transport.handle_async_request(request)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            if (
+                progress.sending
+                or progress.failed is None
+                or exc.__cause__ is not progress.failed
+            ):
+                raise httpx.WriteError(
+                    "Uncertain Codex request delivery", request=request
+                ) from exc
+            if not isinstance(progress.failed.__cause__, ssl.SSLCertVerificationError):
+                exc._codex_unsent = True
+            raise
+        finally:
+            if progress.previous is None:
+                request.extensions.pop("trace", None)
+            else:
+                request.extensions["trace"] = progress.previous
 
 
 def _borrow_http_client(router: httpx.AsyncClient) -> httpx.AsyncClient:
@@ -918,7 +987,25 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                         return
                 if validate:
                     validate()
-            stream = await self._create_sse(request_client, dict(body), session_headers)
+            try:
+                stream = await self._create_sse(
+                    request_client, dict(body), session_headers
+                )
+            except (APIConnectionError, httpx.TransportError, OSError) as exc:
+                cause = exc.__cause__ if isinstance(exc, APIConnectionError) else exc
+                if isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout)):
+                    if (
+                        mode == "http_sse"
+                        and attempts < max_attempts
+                        and attempts <= len(_UNSENT_DELAYS)
+                        and getattr(cause, "_codex_unsent", False)
+                    ):
+                        raise _RetryUnsent from None
+                    raise
+                if isinstance(cause, httpx.PoolTimeout):
+                    raise
+                # No response headers does not imply the server saw no POST.
+                raise StreamInterrupted("Codex request delivery uncertain.") from None
             reader = asyncio.current_task()
             pending = reader.cancelling() if reader else 0
             completed = False
@@ -969,6 +1056,8 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                             raise self._stream_failure(event, response) from None
                 if isinstance(masked, APIError):
                     raise masked from None
+                if isinstance(exc, (httpx.TransportError, OSError, APIConnectionError)):
+                    raise StreamInterrupted("Codex stream disconnected.") from None
                 raise
             finally:
                 await _finish_sse(stream, completed=completed)
@@ -1049,6 +1138,9 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 # The agent closes the iterator as soon as it receives the final response.
                 yield response
                 return
+            except _RetryUnsent:
+                await asyncio.sleep(_UNSENT_DELAYS[attempts - 1])
+                continue
             except Exception as exc:
                 if (
                     isinstance(exc, SocketStatusError)

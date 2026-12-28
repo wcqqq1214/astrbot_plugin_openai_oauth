@@ -1058,6 +1058,15 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(delays, [1])
                 self.assertEqual(output[-1].completion_text, "ok")
 
+    async def test_no_replay_on_disconnect_before_first_delta(self):
+        for error in (httpx.ReadError, httpx.RemoteProtocolError, OSError):
+            with self.subTest(error=error):
+                requests, output, exc, delays = await self.run_stream(
+                    [[error("lost response")], SUCCESS], limit=2
+                )
+                self.assertIsInstance(exc, provider_module.StreamInterrupted)
+                self.assertEqual((len(requests), output, delays), (1, [], []))
+
     async def test_non_error_hosted_frame_oserror_is_not_masked_as_stream_event_error(
         self,
     ):
@@ -1092,7 +1101,7 @@ class StreamRetryTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(provider, "_create_sse", AsyncMock(return_value=FakeSSE())),
-            self.assertRaises(OSError) as caught,
+            self.assertRaises(provider_module.StreamInterrupted) as caught,
         ):
             async for _ in provider._query_stream(
                 SimpleNamespace(default_headers={}),

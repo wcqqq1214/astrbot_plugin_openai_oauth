@@ -17,7 +17,10 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import httpcore
+import httpx
 from aiohttp import web
+from httpcore._backends.auto import AutoBackend
 
 from src import provider as adapter
 from src.credential_store import (
@@ -165,6 +168,141 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
                 await adapter._finish_sse(stream, completed=done)
             self.assertEqual(seen, ["response.output_text.delta", "response.completed"])
         return self.seen[-1]
+
+    async def chat(self, limit=3):
+        return [
+            item
+            async for item in self.a._stream_from_source(
+                "one", {"model": "test", "input": []}, None, request_max_retries=limit
+            )
+        ]
+
+    async def test_only_failed_dials_get_fast_backoff(self):
+        connect = AutoBackend.connect_tcp
+        delays = []
+        calls = 0
+
+        async def flaky(backend, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise httpcore.ConnectError("synthetic dial failure")
+            return await connect(backend, *args, **kwargs)
+
+        async def wait(seconds):
+            if seconds:
+                delays.append(seconds)
+
+        with (
+            patch.object(AutoBackend, "connect_tcp", flaky),
+            patch.object(asyncio, "sleep", wait),
+        ):
+            result = await self.chat()
+        self.assertEqual(delays, [0.25, 1.0])
+        self.assertEqual((calls, len(self.seen)), (3, 1))
+        self.assertEqual(result[-1].completion_text, "ok")
+
+    async def test_cancel_during_unsent_wait(self):
+        async def wait(seconds):
+            if seconds:
+                self.assertEqual(seconds, 0.25)
+                raise asyncio.CancelledError
+
+        with (
+            patch.object(
+                AutoBackend, "connect_tcp", side_effect=httpcore.ConnectTimeout("dial")
+            ) as dial,
+            patch.object(asyncio, "sleep", wait),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await self.chat()
+        self.assertEqual(dial.await_count, 1)
+        self.assertFalse(self.seen)
+
+    async def test_recheck_provider_after_failed_connect(self):
+        async def retire(seconds):
+            if seconds:
+                self.assertEqual(seconds, 0.25)
+                await self.a.terminate()
+
+        with (
+            patch.object(
+                AutoBackend, "connect_tcp", side_effect=httpcore.ConnectError("dial")
+            ) as dial,
+            patch.object(asyncio, "sleep", retire),
+            self.assertRaises(CredentialSourceError),
+        ):
+            await self.chat()
+        self.assertEqual(dial.await_count, 1)
+        self.assertFalse(self.seen)
+
+    async def test_proxy_tls_failure_requires_positive_trace_before_post(self):
+        async def fail(transport, request):
+            trace = request.extensions["trace"]
+            for method in methods:
+                await trace(
+                    "http11.send_request_headers.started",
+                    {"request": SimpleNamespace(method=method)},
+                )
+            error = httpcore.ConnectError("handshake")
+            if with_start:
+                await trace("proxy.start_tls.started", {})
+            await trace("proxy.start_tls.failed", {"exception": error})
+            raise httpx.ConnectError("handshake", request=request) from error
+
+        for methods, with_start, expected in (
+            ([b"CONNECT"], True, httpx.ConnectError),
+            ([b"CONNECT", b"POST"], True, httpx.WriteError),
+            ([], False, httpx.WriteError),
+        ):
+            observer = AsyncMock()
+            async with httpx.AsyncClient(trust_env=False) as router:
+                req = httpx.Request(
+                    "POST",
+                    "https://example.invalid/responses",
+                    extensions={"trace": observer},
+                )
+                with (
+                    patch.object(
+                        httpx.AsyncHTTPTransport, "handle_async_request", fail
+                    ),
+                    self.assertRaises(expected) as caught,
+                ):
+                    await adapter._BorrowedTransport(router).handle_async_request(req)
+                self.assertIs(req.extensions["trace"], observer)
+                self.assertEqual(
+                    observer.await_count, len(methods) + int(with_start) + 1
+                )
+                self.assertEqual(
+                    getattr(caught.exception, "_codex_unsent", False),
+                    expected is httpx.ConnectError,
+                )
+
+    async def test_exhausted_budget_skips_unsent_wait(self):
+        with (
+            patch.object(
+                AutoBackend, "connect_tcp", side_effect=httpcore.ConnectError("dial")
+            ) as dial,
+            self.assertRaises(adapter.APIConnectionError),
+        ):
+            await self.chat(1)
+        self.assertEqual(dial.await_count, 1)
+        self.assertFalse(self.seen)
+
+    async def test_no_replay_when_response_headers_lost_after_post(self):
+        original = httpx.AsyncHTTPTransport.handle_async_request
+
+        async def lose(transport, request):
+            response = await original(transport, request)
+            await response.aclose()
+            raise httpx.ReadTimeout("lost headers", request=request)
+
+        with (
+            patch.object(httpx.AsyncHTTPTransport, "handle_async_request", lose),
+            self.assertRaises(adapter.StreamInterrupted),
+        ):
+            await self.chat()
+        self.assertEqual(len(self.seen), 1)
 
     async def test_http_does_not_allocate_sockets_or_resolve_ws_proxy(self):
         from src import codex_socket
