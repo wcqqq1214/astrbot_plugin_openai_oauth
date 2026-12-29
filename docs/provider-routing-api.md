@@ -78,7 +78,7 @@ Selection and setting changes take effect immediately on persistence without rel
 
 ## Enable / disable
 
-Account objects returned by `providers/list`, `providers/update`, and `account/status` include `enabled: boolean`, independent of health `status` (`ready`, `cooling`, `not_logged_in`, `reauth_required`, `refreshing`, `degraded`, `invalid`).
+Account objects returned by `POST providers/list`, `POST providers/update`, and `POST account/status` include `enabled: boolean`, independent of health `status` (`ready`, `cooling`, `not_logged_in`, `reauth_required`, `refreshing`, `degraded`, `invalid`).
 
 `POST providers/update` accepts partial updates (`source_id` plus at least one of `name`, `enabled`, `routing_mode`, `service_tier`):
 
@@ -143,7 +143,7 @@ Candidate order is resolved at request start, and `enabled` + health are re-chec
 | Ordinary rate limit (non-quota 429) | Tries next account without marking quota cooldown. |
 | Configured `service_tier` rejected by upstream (`400`/`403`/`422`/SSE error) | Fails immediately with `ServiceTierUnsupportedError` (account, model, and tier); never downgrades or switches accounts. |
 | Invalid request, unsupported model, unclassified error | Fails immediately; never changes model or rotates accounts. |
-| Any output already emitted (including reasoning/tool output) | Never replays; emits final `role="err"` item so AstrBot's outer fallback will not re-run. |
+| Any output already emitted (including reasoning, text, tool arguments delivered to an active observer, or hosted tool activity) | Never replays; emits a final `role="err"` item so AstrBot's outer fallback will not re-run. On compatible non-streaming runners, uncertain delivery is also marked so cross-model fallback is blocked. See [transport design](upstream-transport.md) and [streaming tool arguments](development.md#streaming-tool-arguments). |
 | Cancelled | Propagates cancellation with no fallback. |
 
 ### Transport, headers, and budgets
