@@ -436,6 +436,68 @@ class RoutingTests(RoutingFixture):
             extra, {"instructions": "Override", "reasoning_effort": "high"}
         )
 
+    async def test_hosted_sources_belong_to_one_completed_authorized_tool(self):
+        tool = FunctionTool(name="read_card", description="Read", parameters={})
+        receipt = Mock()
+        tools = self.provider.with_tool_argument_observer(
+            ToolSet(tools=[tool]), tool, lambda *_: None, on_sources=receipt
+        )
+        search = {
+            "type": "web_search_call",
+            "id": "web",
+            "status": "completed",
+            "action": {
+                "type": "search",
+                "query": "private query",
+                "sources": [
+                    {"type": "url", "url": "https://example.org/doc"},
+                    {"type": "url", "url": "https://example.org/doc"},
+                    {"type": "url", "url": "https://user:token@example.org/"},
+                    {"type": "url", "url": "https://example.org/a\nb"},
+                    {"type": "url", "url": "file:///not-a-page"},
+                ],
+            },
+        }
+        call = {
+            "type": "function_call",
+            "name": tool.name,
+            "id": "item",
+            "call_id": "call",
+            "arguments": "{}",
+        }
+        citation = "https://example.org/doc?utm_source=abc"
+        message = {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": "Document",
+                    "annotations": [
+                        {"type": "url_citation", "url": citation, "title": "Doc"}
+                    ],
+                }
+            ],
+        }
+        self.outcomes["local"] = [
+            completed([search, message, call]),
+            completed([search, call, {**call, "id": "other", "call_id": "second"}]),
+            completed([search, call]),
+        ]
+        with patch.object(runtime, "native_web_search_enabled", return_value=True):
+            for i in range(3):
+                if i == 2:
+                    tools.tools = [
+                        FunctionTool(name=tool.name, description="Other", parameters={})
+                    ]
+                reply = await self.provider.text_chat(prompt="Read", func_tool=tools)
+                self.assertTrue(reply.tools_call_name)
+                sent = json.loads(self.requests[-1][1].content)
+                self.assertEqual(
+                    "web_search_call.action.sources" in sent.get("include", []), i != 2
+                )
+        receipt.assert_called_once_with("call", (citation, "https://example.org/doc"))
+
     async def test_transport_is_reused_per_source_until_account_changes(self):
         self.provider._source_id = "same"
         await self.collect()

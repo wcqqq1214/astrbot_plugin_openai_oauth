@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.12.12] - 2026-12-30
+
+### 修复
+
+- 加入搜索或视频工具时，保留本次请求的动态工具定义与参数流式回调，避免影响其他插件的预览。新增工具只在当前请求中生效。
+- 请求级工具可选择接收托管搜索使用的公开页面网址。仅在单个匹配的工具调用完成后交付，按调用 ID 核对。回执不含搜索词或整份模型响应。
+
+### Fixed
+
+- Preserve request-specific tool schemas and argument observers when adding scoped search or video tools. The additional tools remain local to the request.
+- Let an observer opt in to a bounded list of public URLs from hosted web search. Deliver it with the call ID for one matching tool on completion. Exclude search queries and raw model responses.
+
 ## [v2.12.11] - 2026-12-29
 
 ### 修复

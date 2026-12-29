@@ -948,6 +948,19 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
             if reasoning_effort is not None and "reasoning" not in extra_body:
                 extra_body["reasoning"] = {"effort": reasoning_effort}
         codex_request.request_reasoning_state(payloads, extra_body)
+        if (
+            native_search
+            and any(t.get("type") == "web_search" for t in payloads["tools"])
+            and any(
+                self._source_observer(tools, t["name"])
+                for t in payloads["tools"]
+                if t.get("type") == "function" and t.get("name")
+            )
+        ):
+            include = list(extra_body.get("include") or ())
+            if "web_search_call.action.sources" not in include:
+                include.append("web_search_call.action.sources")
+            extra_body["include"] = include
         extra_body.pop("previous_response_id", None)
         extra_body.pop("conversation", None)
         extra_body.pop("store", None)

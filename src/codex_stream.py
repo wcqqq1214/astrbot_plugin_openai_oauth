@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import astrbot.core.message.components as Comp
+from astrbot.api import logger
 from astrbot.api.event import MessageChain
 from astrbot.core.exceptions import EmptyModelOutputError
 from astrbot.core.provider.entities import LLMResponse, TokenUsage
@@ -30,6 +31,7 @@ class _ArgumentObserver:
     provider: CodexStreamMixin
     tool: FunctionTool
     on_delta: Callable[[object, str], bool | None]
+    on_sources: Callable[[str, tuple[str, ...]], None] | None = None
 
 
 class StreamInterrupted(RuntimeError):
@@ -76,6 +78,8 @@ class CodexStreamMixin:
         tools: ToolSet,
         tool: FunctionTool,
         on_delta: Callable[[object, str], bool | None],
+        *,
+        on_sources: Callable[[str, tuple[str, ...]], None] | None = None,
     ) -> ToolSet:
         """Watch argument fragments for one tool on a request-local tool set.
 
@@ -86,6 +90,9 @@ class CodexStreamMixin:
                 per-call identity and untrusted JSON text. Return True to yield
                 to scheduled work at a display boundary. Never execute a tool
                 from these fragments. Only the host can authorize the final call.
+            on_sources: Optional receipt for a single completed tool decision.
+                Receives the call ID and public URLs cited or consulted by hosted search,
+                not a claim-to-source map. Verify the call ID at execution.
 
         Returns:
             A shallow copy preserving the original tool and permission checks.
@@ -94,9 +101,21 @@ class CodexStreamMixin:
         scoped.tools = list(tools.tools)
         scoped._oauth_observers = {
             **getattr(tools, "_oauth_observers", {}),
-            tool.name: _ArgumentObserver(self, tool, on_delta),
+            tool.name: _ArgumentObserver(self, tool, on_delta, on_sources),
         }
         return scoped
+
+    def _source_observer(self, tools, name):
+        observers = getattr(tools, "_oauth_observers", None)
+        item = observers.get(name) if isinstance(observers, dict) else None
+        if (
+            isinstance(item, _ArgumentObserver)
+            and item.provider is self
+            and item.tool is tools.get_tool(name)
+            and item.tool.active
+        ):
+            return item.on_sources
+        return None
 
     @staticmethod
     def _response_with_output(
@@ -544,12 +563,80 @@ class CodexStreamMixin:
                             is_chunk=True,
                             id=final.id or response_id,
                         )
+                if (
+                    observers
+                    and event_type == "response.completed"
+                    and event_response is not None
+                    and len(final.tools_call_name) == len(final.tools_call_ids) == 1
+                    and final.tools_call_ids[0]
+                    and (
+                        receive := self._source_observer(
+                            tools, final.tools_call_name[0]
+                        )
+                    )
+                ):
+                    # The host records only prose and function arguments for a
+                    # tool decision. Never forward raw completions or queries.
+                    items = (
+                        self._field(event_response, "output") or output_items.values()
+                    )
+                    urls = self._search_urls(items, citations)
+                    if urls:
+                        try:
+                            receive(final.tools_call_ids[0], urls)
+                        except Exception as exc:  # noqa: BLE001 - isolate plugin observers
+                            logger.debug(
+                                "Source observer failed (%s)", type(exc).__name__
+                            )
                 yield final
                 return
 
         raise StreamInterrupted(
             f"Responses stream ended without a terminal event. response_id={response_id}"
         )
+
+    def _search_urls(
+        self, items: Iterable[Any], citations: Iterable[str]
+    ) -> tuple[str, ...]:
+        """Keep bounded page URLs, separate from the model's output and query."""
+        urls: dict[str, None] = {}
+
+        def add_url(url: Any) -> None:
+            if (
+                len(urls) >= 64
+                or not isinstance(url, str)
+                or not url.startswith(("https://", "http://"))
+                or len(url) > 1200
+                or any(c.isspace() or ord(c) < 32 or c in "<>\\" for c in url)
+            ):
+                return
+            try:
+                address = urlsplit(url)
+            except ValueError:
+                return
+            if address.hostname and address.username is None:
+                urls[url] = None
+
+        # Annotation URLs can include tracking parameters absent
+        # from action.sources. Preserve both exact strings.
+        for url in citations:
+            add_url(url)
+        for item in items:
+            if self._field(item, "type") != "web_search_call" or self._field(
+                item, "status"
+            ) not in (
+                "completed",
+                None,
+            ):
+                continue
+            action = self._field(item, "action")
+            sources = self._field(action, "sources") or ()
+            if not isinstance(sources, (list, tuple)):
+                continue
+            for source in sources:
+                if self._field(source, "type") == "url":
+                    add_url(self._field(source, "url"))
+        return tuple(urls)
 
     def _collect_url_citations(
         self,
