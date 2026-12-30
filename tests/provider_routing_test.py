@@ -498,6 +498,66 @@ class RoutingTests(RoutingFixture):
                 )
         receipt.assert_called_once_with("call", (citation, "https://example.org/doc"))
 
+    async def test_streamed_sources_can_move_to_a_matching_view_without_leaking_handles(
+        self,
+    ):
+        tool = FunctionTool(name="reader", description="Read", parameters={})
+        receive = Mock(side_effect=[True, None, RuntimeError("view unavailable")])
+        tools = self.provider.with_tool_argument_observer(
+            ToolSet(tools=[tool]), tool, lambda *_: None, on_sources=receive
+        )
+        pieces = [
+            "First",
+            "\ue200ci",
+            "te\ue202turn12search0",
+            "\ue202turn12view1\ue201 and",
+            " last.",
+        ]
+        url = "https://example.org/first"
+        message = {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": "".join(pieces),
+                    "annotations": [
+                        {"type": "url_citation", "url": url, "title": "Article"}
+                    ],
+                }
+            ],
+        }
+        call = {
+            "type": "function_call",
+            "name": tool.name,
+            "call_id": "one",
+            "id": "item",
+            "arguments": "{}",
+        }
+        self.outcomes["local"] = [
+            completed(
+                output,
+                *({"type": "response.output_text.delta", "delta": s} for s in pieces),
+            )
+            for output in ([message, call], [message, call], [message, call], [message])
+        ]
+        with patch.object(runtime, "native_web_search_enabled", return_value=True):
+            for index in range(4):
+                replies = [
+                    r
+                    async for r in self.provider.text_chat_stream(
+                        prompt="Read", func_tool=tools
+                    )
+                ]
+                chunks = [r.completion_text for r in replies if r.is_chunk]
+                self.assertEqual(chunks[0], "First")
+                self.assertEqual("".join(chunks[:3]), "First and last.")
+                # The terminal response retains public sources for tool execution and history.
+                self.assertIn(url, replies[-1].completion_text)
+                self.assertNotIn("turn12", replies[-1].completion_text)
+                self.assertEqual(url in "".join(chunks), index != 0)
+        self.assertEqual(receive.call_count, 3)
+
     async def test_transport_is_reused_per_source_until_account_changes(self):
         self.provider._source_id = "same"
         await self.collect()

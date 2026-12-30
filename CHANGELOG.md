@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.12.13] - 2026-12-30
+
+### 修复
+
+- 工具订阅搜索来源、当前渠道回退到纯文本时，过滤首句里跨分片的内部引用标记。正常文字仍立即输出。
+- 工具明确接管参考资料后，流式消息不再重复附上来源列表。完整响应保留来源，未接管、回调异常和普通回复沿用原有书目。
+
+### Fixed
+
+- Filter private citation handles split across text deltas in the plain fallback for a request with a source observer. Forward ordinary text immediately.
+- Skip the temporary source footer when the matching observer explicitly accepts bibliography rendering. Keep sources on the completed response and retain the streaming footer on failure or ordinary replies.
+
 ## [v2.12.12] - 2026-12-30
 
 ### 修复

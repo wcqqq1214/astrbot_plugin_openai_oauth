@@ -31,7 +31,51 @@ class _ArgumentObserver:
     provider: CodexStreamMixin
     tool: FunctionTool
     on_delta: Callable[[object, str], bool | None]
-    on_sources: Callable[[str, tuple[str, ...]], None] | None = None
+    on_sources: Callable[[str, tuple[str, ...]], bool | None] | None = None
+
+
+class _PublicText:
+    """Remove opaque hosted citation handles from a view's plain text stream."""
+
+    _open = "\ue200cite\ue202"
+
+    def __init__(self) -> None:
+        self.prefix = ""
+        self.inside = False
+
+    def feed(self, delta: str) -> str:
+        """Pass prose through immediately, retaining at most a delimiter prefix."""
+        text = self.prefix + delta
+        self.prefix = ""
+        if not self.inside and "\ue200" not in text:
+            return text
+        parts = []
+        start = 0
+        while start < len(text):
+            if self.inside:
+                end = text.find("\ue201", start)
+                if end < 0:
+                    break
+                self.inside = False
+                start = end + 1
+                continue
+            pos = text.find("\ue200", start)
+            if pos < 0:
+                parts.append(text[start:])
+                break
+            parts.append(text[start:pos])
+            if text.startswith(self._open, pos):
+                self.inside = True
+                start = pos + len(self._open)
+            elif len(text) - pos < len(self._open) and self._open.startswith(
+                text[pos:]
+            ):
+                self.prefix = text[pos:]
+                break
+            else:
+                parts.append(text[pos])
+                start = pos + 1
+        return "".join(parts)
 
 
 class StreamInterrupted(RuntimeError):
@@ -79,7 +123,7 @@ class CodexStreamMixin:
         tool: FunctionTool,
         on_delta: Callable[[object, str], bool | None],
         *,
-        on_sources: Callable[[str, tuple[str, ...]], None] | None = None,
+        on_sources: Callable[[str, tuple[str, ...]], bool | None] | None = None,
     ) -> ToolSet:
         """Watch argument fragments for one tool on a request-local tool set.
 
@@ -93,6 +137,9 @@ class CodexStreamMixin:
             on_sources: Optional receipt for a single completed tool decision.
                 Receives the call ID and public URLs cited or consulted by hosted search,
                 not a claim-to-source map. Verify the call ID at execution.
+                Return True if this view presents its own bibliography. The
+                plain streaming footer is then omitted for that decision only.
+                The completed response still carries the sources.
 
         Returns:
             A shallow copy preserving the original tool and permission checks.
@@ -203,6 +250,16 @@ class CodexStreamMixin:
         citations: dict[str, str] = {}
 
         chat_texts = chatui_citations.begin_response()
+        # Native ChatUI and bot citations rely on the original annotation offsets.
+        # Only handle the plain-text fallback for a scoped source consumer.
+        public = (
+            _PublicText()
+            if chat_texts is None
+            and bot is None
+            and isinstance(observers, dict)
+            and any(self._source_observer(tools, name) for name in observers)
+            else None
+        )
         texts = (
             defaultdict(chatui_citations.CitationText)
             if bot is not None
@@ -273,6 +330,10 @@ class CodexStreamMixin:
                     text_parts.append(text_delta)
                     if bot is not None:
                         continue
+                    if public is not None:
+                        text_delta = public.feed(text_delta)
+                        if not text_delta:
+                            continue
                     yield LLMResponse(
                         "assistant",
                         result_chain=MessageChain(chain=[Comp.Plain(text_delta)]),
@@ -531,6 +592,7 @@ class CodexStreamMixin:
                         f"Responses stream returned no usable output. "
                         f"response_id={response_id}"
                     )
+                suffix = None
                 if turn is not None:
                     raw_text = final.completion_text or ""
                     body = turn.render(
@@ -553,16 +615,14 @@ class CodexStreamMixin:
                             id=final.id or response_id,
                         )
                 elif chat_texts is None and event_response is not None:
+                    if public is not None and "\ue200" in (final.completion_text or ""):
+                        # Keep the original provider object intact for replay.
+                        final.completion_text = _PublicText().feed(
+                            final.completion_text
+                        )
                     suffix = self._append_citations(
                         final, citations, reply_language=reply_language
                     )
-                    if suffix and text_parts:
-                        yield LLMResponse(
-                            "assistant",
-                            result_chain=MessageChain().message(suffix),
-                            is_chunk=True,
-                            id=final.id or response_id,
-                        )
                 if (
                     observers
                     and event_type == "response.completed"
@@ -583,11 +643,19 @@ class CodexStreamMixin:
                     urls = self._search_urls(items, citations)
                     if urls:
                         try:
-                            receive(final.tools_call_ids[0], urls)
+                            if receive(final.tools_call_ids[0], urls) is True:
+                                suffix = None
                         except Exception as exc:  # noqa: BLE001 - isolate plugin observers
                             logger.debug(
                                 "Source observer failed (%s)", type(exc).__name__
                             )
+                if suffix and text_parts:
+                    yield LLMResponse(
+                        "assistant",
+                        result_chain=MessageChain().message(suffix),
+                        is_chunk=True,
+                        id=final.id or response_id,
+                    )
                 yield final
                 return
 
