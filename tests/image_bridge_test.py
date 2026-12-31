@@ -29,6 +29,7 @@ from astrbot.core.agent.hooks import BaseAgentRunHooks
 from astrbot.core.agent.message import Message
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.message.components import Video
 from astrbot.core.provider.entities import LLMResponse, ProviderRequest
 from PIL import Image
@@ -165,6 +166,41 @@ class ImageBridgeTests(unittest.IsolatedAsyncioTestCase):
             streaming=streaming,
         )
         return runner
+
+    async def test_scoped_search_preserves_request_schema_and_observer(self):
+        class RequestTools(ToolSet):
+            def openai_schema(self, omit_empty_parameter_field=False):
+                schema = super().openai_schema(omit_empty_parameter_field)
+                for entry in schema:
+                    if entry["function"]["name"] == "render":
+                        entry["function"]["description"] = "Current step"
+                return schema
+
+        module = "data.plugins.astrbot_plugin_openai_oauth.src"
+        streaming = importlib.import_module(module + ".codex_stream")
+        provider = self.provider(CODEX, [])
+        provider.provider_config["modalities"].append("tool_use")
+        tool = FunctionTool(
+            name="render", description="Default", parameters={"type": "object"}
+        )
+        tools = streaming.CodexStreamMixin.with_tool_argument_observer(
+            provider, RequestTools(tools=[tool]), tool, lambda token, text: None
+        )
+        request = ProviderRequest(prompt="Show the result", func_tool=tools)
+        with patch(module + ".runtime.native_web_search_enabled", return_value=True):
+            runner = await self.runner(request, provider, streaming=True)
+        effective = runner._func_tool_for_provider()
+        schemas = {
+            f["function"]["name"]: f["function"] for f in effective.openai_schema()
+        }
+        self.assertIn("codex_search", schemas)
+        self.assertEqual(schemas["render"]["description"], "Current step")
+        self.assertIs(
+            effective._oauth_observers["render"], tools._oauth_observers["render"]
+        )
+        self.assertIs(effective.get_tool("render"), tool)
+        self.assertIsNot(effective, tools)
+        self.assertEqual(request.func_tool.tools, [tool])
 
     async def test_fallback_selects_each_providers_images(self):
         for first, second in ((CODEX, "other"), ("other", CODEX)):

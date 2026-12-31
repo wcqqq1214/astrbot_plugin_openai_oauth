@@ -436,6 +436,128 @@ class RoutingTests(RoutingFixture):
             extra, {"instructions": "Override", "reasoning_effort": "high"}
         )
 
+    async def test_hosted_sources_belong_to_one_completed_authorized_tool(self):
+        tool = FunctionTool(name="read_card", description="Read", parameters={})
+        receipt = Mock()
+        tools = self.provider.with_tool_argument_observer(
+            ToolSet(tools=[tool]), tool, lambda *_: None, on_sources=receipt
+        )
+        search = {
+            "type": "web_search_call",
+            "id": "web",
+            "status": "completed",
+            "action": {
+                "type": "search",
+                "query": "private query",
+                "sources": [
+                    {"type": "url", "url": "https://example.org/doc"},
+                    {"type": "url", "url": "https://example.org/doc"},
+                    {"type": "url", "url": "https://user:token@example.org/"},
+                    {"type": "url", "url": "https://example.org/a\nb"},
+                    {"type": "url", "url": "file:///not-a-page"},
+                ],
+            },
+        }
+        call = {
+            "type": "function_call",
+            "name": tool.name,
+            "id": "item",
+            "call_id": "call",
+            "arguments": "{}",
+        }
+        citation = "https://example.org/doc?utm_source=abc"
+        message = {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": "Document",
+                    "annotations": [
+                        {"type": "url_citation", "url": citation, "title": "Doc"}
+                    ],
+                }
+            ],
+        }
+        self.outcomes["local"] = [
+            completed([search, message, call]),
+            completed([search, call, {**call, "id": "other", "call_id": "second"}]),
+            completed([search, call]),
+        ]
+        with patch.object(runtime, "native_web_search_enabled", return_value=True):
+            for i in range(3):
+                if i == 2:
+                    tools.tools = [
+                        FunctionTool(name=tool.name, description="Other", parameters={})
+                    ]
+                reply = await self.provider.text_chat(prompt="Read", func_tool=tools)
+                self.assertTrue(reply.tools_call_name)
+                sent = json.loads(self.requests[-1][1].content)
+                self.assertEqual(
+                    "web_search_call.action.sources" in sent.get("include", []), i != 2
+                )
+        receipt.assert_called_once_with("call", (citation, "https://example.org/doc"))
+
+    async def test_streamed_sources_can_move_to_a_matching_view_without_leaking_handles(
+        self,
+    ):
+        tool = FunctionTool(name="reader", description="Read", parameters={})
+        receive = Mock(side_effect=[True, None, RuntimeError("view unavailable")])
+        tools = self.provider.with_tool_argument_observer(
+            ToolSet(tools=[tool]), tool, lambda *_: None, on_sources=receive
+        )
+        pieces = [
+            "First",
+            "\ue200ci",
+            "te\ue202turn12search0",
+            "\ue202turn12view1\ue201 and",
+            " last.",
+        ]
+        url = "https://example.org/first"
+        message = {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": "".join(pieces),
+                    "annotations": [
+                        {"type": "url_citation", "url": url, "title": "Article"}
+                    ],
+                }
+            ],
+        }
+        call = {
+            "type": "function_call",
+            "name": tool.name,
+            "call_id": "one",
+            "id": "item",
+            "arguments": "{}",
+        }
+        self.outcomes["local"] = [
+            completed(
+                output,
+                *({"type": "response.output_text.delta", "delta": s} for s in pieces),
+            )
+            for output in ([message, call], [message, call], [message, call], [message])
+        ]
+        with patch.object(runtime, "native_web_search_enabled", return_value=True):
+            for index in range(4):
+                replies = [
+                    r
+                    async for r in self.provider.text_chat_stream(
+                        prompt="Read", func_tool=tools
+                    )
+                ]
+                chunks = [r.completion_text for r in replies if r.is_chunk]
+                self.assertEqual(chunks[0], "First")
+                self.assertEqual("".join(chunks[:3]), "First and last.")
+                # The terminal response retains public sources for tool execution and history.
+                self.assertIn(url, replies[-1].completion_text)
+                self.assertNotIn("turn12", replies[-1].completion_text)
+                self.assertEqual(url in "".join(chunks), index != 0)
+        self.assertEqual(receive.call_count, 3)
+
     async def test_transport_is_reused_per_source_until_account_changes(self):
         self.provider._source_id = "same"
         await self.collect()

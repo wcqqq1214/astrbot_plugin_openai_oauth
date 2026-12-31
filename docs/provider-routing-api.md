@@ -72,13 +72,13 @@ The plugin guards `ProviderConfigService.upsert_provider_source` for `OpenAI Sub
 - Toggle native web search: `{"native_web_search": true}` (must be a JSON boolean; returns `{ "status": "success", "settings": { "native_web_search": true } }`).
 - Toggle GPT Image generation with `{"image_enabled": true}`. The endpoint saves the standard AstrBot plugin setting and returns `{ "status": "success", "settings": { "image_enabled": true } }`. This setting defaults to `false` and controls `codex_generate_image`, `codex_edit_image`, and `/draw`.
 
-Success returns HTTP 200. Invalid payloads return HTTP 400 without changing config. Error responses always use `{ "status": "error", "message": "<code>" }` (translated by `pages/providers/strings.js`).
+Success returns HTTP 200. Invalid payloads return HTTP 400 without changing config. Error responses always use `{ "status": "error", "message": "<code>" }` (translated by `views/providers/strings.js`).
 
 Selection and setting changes take effect immediately on persistence without reloading AstrBot and are read dynamically on every request, without enabling disabled accounts or changing routing modes. An account cannot be deleted while set as default or bound to a model (`Local Codex` can never be deleted).
 
 ## Enable / disable
 
-Account objects returned by `providers/list`, `providers/update`, and `account/status` include `enabled: boolean`, independent of health `status` (`ready`, `cooling`, `not_logged_in`, `reauth_required`, `refreshing`, `degraded`, `invalid`).
+Account objects returned by `POST providers/list`, `POST providers/update`, and `POST account/status` include `enabled: boolean`, independent of health `status` (`ready`, `cooling`, `not_logged_in`, `reauth_required`, `refreshing`, `degraded`, `invalid`).
 
 `POST providers/update` accepts partial updates (`source_id` plus at least one of `name`, `enabled`, `routing_mode`, `service_tier`):
 
@@ -143,7 +143,7 @@ Candidate order is resolved at request start, and `enabled` + health are re-chec
 | Ordinary rate limit (non-quota 429) | Tries next account without marking quota cooldown. |
 | Configured `service_tier` rejected by upstream (`400`/`403`/`422`/SSE error) | Fails immediately with `ServiceTierUnsupportedError` (account, model, and tier); never downgrades or switches accounts. |
 | Invalid request, unsupported model, unclassified error | Fails immediately; never changes model or rotates accounts. |
-| Any output already emitted (including reasoning/tool output) | Never replays; emits final `role="err"` item so AstrBot's outer fallback will not re-run. |
+| Any output already emitted (including reasoning, text, tool arguments delivered to an active observer, or hosted tool activity) | Never replays; emits a final `role="err"` item so AstrBot's outer fallback will not re-run. On compatible non-streaming runners, uncertain delivery is also marked so cross-model fallback is blocked. See [transport design](upstream-transport.md) and [streaming tool arguments](development.md#streaming-tool-arguments). |
 | Cancelled | Propagates cancellation with no fallback. |
 
 ### Transport, headers, and budgets

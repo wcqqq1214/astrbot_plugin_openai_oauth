@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import astrbot.core.message.components as Comp
+from astrbot.api import logger
 from astrbot.api.event import MessageChain
 from astrbot.core.exceptions import EmptyModelOutputError
 from astrbot.core.provider.entities import LLMResponse, TokenUsage
@@ -30,6 +31,51 @@ class _ArgumentObserver:
     provider: CodexStreamMixin
     tool: FunctionTool
     on_delta: Callable[[object, str], bool | None]
+    on_sources: Callable[[str, tuple[str, ...]], bool | None] | None = None
+
+
+class _PublicText:
+    """Remove opaque hosted citation handles from a view's plain text stream."""
+
+    _open = "\ue200cite\ue202"
+
+    def __init__(self) -> None:
+        self.prefix = ""
+        self.inside = False
+
+    def feed(self, delta: str) -> str:
+        """Pass prose through immediately, retaining at most a delimiter prefix."""
+        text = self.prefix + delta
+        self.prefix = ""
+        if not self.inside and "\ue200" not in text:
+            return text
+        parts = []
+        start = 0
+        while start < len(text):
+            if self.inside:
+                end = text.find("\ue201", start)
+                if end < 0:
+                    break
+                self.inside = False
+                start = end + 1
+                continue
+            pos = text.find("\ue200", start)
+            if pos < 0:
+                parts.append(text[start:])
+                break
+            parts.append(text[start:pos])
+            if text.startswith(self._open, pos):
+                self.inside = True
+                start = pos + len(self._open)
+            elif len(text) - pos < len(self._open) and self._open.startswith(
+                text[pos:]
+            ):
+                self.prefix = text[pos:]
+                break
+            else:
+                parts.append(text[pos])
+                start = pos + 1
+        return "".join(parts)
 
 
 class StreamInterrupted(RuntimeError):
@@ -76,6 +122,8 @@ class CodexStreamMixin:
         tools: ToolSet,
         tool: FunctionTool,
         on_delta: Callable[[object, str], bool | None],
+        *,
+        on_sources: Callable[[str, tuple[str, ...]], bool | None] | None = None,
     ) -> ToolSet:
         """Watch argument fragments for one tool on a request-local tool set.
 
@@ -86,6 +134,12 @@ class CodexStreamMixin:
                 per-call identity and untrusted JSON text. Return True to yield
                 to scheduled work at a display boundary. Never execute a tool
                 from these fragments. Only the host can authorize the final call.
+            on_sources: Optional receipt for a single completed tool decision.
+                Receives the call ID and public URLs cited or consulted by hosted search,
+                not a claim-to-source map. Verify the call ID at execution.
+                Return True if this view presents its own bibliography. The
+                plain streaming footer is then omitted for that decision only.
+                The completed response still carries the sources.
 
         Returns:
             A shallow copy preserving the original tool and permission checks.
@@ -94,9 +148,21 @@ class CodexStreamMixin:
         scoped.tools = list(tools.tools)
         scoped._oauth_observers = {
             **getattr(tools, "_oauth_observers", {}),
-            tool.name: _ArgumentObserver(self, tool, on_delta),
+            tool.name: _ArgumentObserver(self, tool, on_delta, on_sources),
         }
         return scoped
+
+    def _source_observer(self, tools, name):
+        observers = getattr(tools, "_oauth_observers", None)
+        item = observers.get(name) if isinstance(observers, dict) else None
+        if (
+            isinstance(item, _ArgumentObserver)
+            and item.provider is self
+            and item.tool is tools.get_tool(name)
+            and item.tool.active
+        ):
+            return item.on_sources
+        return None
 
     @staticmethod
     def _response_with_output(
@@ -184,6 +250,16 @@ class CodexStreamMixin:
         citations: dict[str, str] = {}
 
         chat_texts = chatui_citations.begin_response()
+        # Native ChatUI and bot citations rely on the original annotation offsets.
+        # Only handle the plain-text fallback for a scoped source consumer.
+        public = (
+            _PublicText()
+            if chat_texts is None
+            and bot is None
+            and isinstance(observers, dict)
+            and any(self._source_observer(tools, name) for name in observers)
+            else None
+        )
         texts = (
             defaultdict(chatui_citations.CitationText)
             if bot is not None
@@ -254,6 +330,10 @@ class CodexStreamMixin:
                     text_parts.append(text_delta)
                     if bot is not None:
                         continue
+                    if public is not None:
+                        text_delta = public.feed(text_delta)
+                        if not text_delta:
+                            continue
                     yield LLMResponse(
                         "assistant",
                         result_chain=MessageChain(chain=[Comp.Plain(text_delta)]),
@@ -512,6 +592,7 @@ class CodexStreamMixin:
                         f"Responses stream returned no usable output. "
                         f"response_id={response_id}"
                     )
+                suffix = None
                 if turn is not None:
                     raw_text = final.completion_text or ""
                     body = turn.render(
@@ -534,22 +615,96 @@ class CodexStreamMixin:
                             id=final.id or response_id,
                         )
                 elif chat_texts is None and event_response is not None:
+                    if public is not None and "\ue200" in (final.completion_text or ""):
+                        # Keep the original provider object intact for replay.
+                        final.completion_text = _PublicText().feed(
+                            final.completion_text
+                        )
                     suffix = self._append_citations(
                         final, citations, reply_language=reply_language
                     )
-                    if suffix and text_parts:
-                        yield LLMResponse(
-                            "assistant",
-                            result_chain=MessageChain().message(suffix),
-                            is_chunk=True,
-                            id=final.id or response_id,
+                if (
+                    observers
+                    and event_type == "response.completed"
+                    and event_response is not None
+                    and len(final.tools_call_name) == len(final.tools_call_ids) == 1
+                    and final.tools_call_ids[0]
+                    and (
+                        receive := self._source_observer(
+                            tools, final.tools_call_name[0]
                         )
+                    )
+                ):
+                    # The host records only prose and function arguments for a
+                    # tool decision. Never forward raw completions or queries.
+                    items = (
+                        self._field(event_response, "output") or output_items.values()
+                    )
+                    urls = self._search_urls(items, citations)
+                    if urls:
+                        try:
+                            if receive(final.tools_call_ids[0], urls) is True:
+                                suffix = None
+                        except Exception as exc:  # noqa: BLE001 - isolate plugin observers
+                            logger.debug(
+                                "Source observer failed (%s)", type(exc).__name__
+                            )
+                if suffix and text_parts:
+                    yield LLMResponse(
+                        "assistant",
+                        result_chain=MessageChain().message(suffix),
+                        is_chunk=True,
+                        id=final.id or response_id,
+                    )
                 yield final
                 return
 
         raise StreamInterrupted(
             f"Responses stream ended without a terminal event. response_id={response_id}"
         )
+
+    def _search_urls(
+        self, items: Iterable[Any], citations: Iterable[str]
+    ) -> tuple[str, ...]:
+        """Keep bounded page URLs, separate from the model's output and query."""
+        urls: dict[str, None] = {}
+
+        def add_url(url: Any) -> None:
+            if (
+                len(urls) >= 64
+                or not isinstance(url, str)
+                or not url.startswith(("https://", "http://"))
+                or len(url) > 1200
+                or any(c.isspace() or ord(c) < 32 or c in "<>\\" for c in url)
+            ):
+                return
+            try:
+                address = urlsplit(url)
+            except ValueError:
+                return
+            if address.hostname and address.username is None:
+                urls[url] = None
+
+        # Annotation URLs can include tracking parameters absent
+        # from action.sources. Preserve both exact strings.
+        for url in citations:
+            add_url(url)
+        for item in items:
+            if self._field(item, "type") != "web_search_call" or self._field(
+                item, "status"
+            ) not in (
+                "completed",
+                None,
+            ):
+                continue
+            action = self._field(item, "action")
+            sources = self._field(action, "sources") or ()
+            if not isinstance(sources, (list, tuple)):
+                continue
+            for source in sources:
+                if self._field(source, "type") == "url":
+                    add_url(self._field(source, "url"))
+        return tuple(urls)
 
     def _collect_url_citations(
         self,

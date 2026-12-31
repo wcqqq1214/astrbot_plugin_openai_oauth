@@ -37,7 +37,7 @@ jobs:
           python-version: "3.12"
 
       - name: Cache uv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/uv
           key: uv-${{ runner.os }}-${{ hashFiles('**/uv.lock') }}
@@ -79,6 +79,9 @@ jobs:
           # The release matrix predates per-request accounting (AstrBot #11392).
           - astrbot: 7c8a8d7f617db264a5775fd46b375c067634464b
             test_script: request_usage_test.py
+          # Runtime view discovery happens before the dashboard lists plugin pages.
+          - astrbot: 27fab8d8c1b4f91813682940c343fc32a9737303
+            test_script: login_test.py image_settings_test.py
     name: integration (AstrBot ${{ matrix.astrbot }})
     steps:
       - name: Checkout plugin
@@ -112,7 +115,7 @@ jobs:
           python-version: "3.12"
 
       - name: Cache uv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/uv
           key: uv-${{ runner.os }}-${{ hashFiles('**/uv.lock') }}

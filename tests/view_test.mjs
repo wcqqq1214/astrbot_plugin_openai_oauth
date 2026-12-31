@@ -55,7 +55,7 @@ class Element {
   }
 }
 const html = readFileSync(
-  new URL("../pages/providers/index.html", import.meta.url),
+  new URL("../views/providers/index.html", import.meta.url),
   "utf8",
 );
 const ids = new Map(
@@ -187,12 +187,12 @@ const navigator = {
 // it as one function body, so inline the dictionary in place of the import.
 const STRINGS_IMPORT = 'import { strings } from "./strings.js";\n';
 const appSource = readFileSync(
-  new URL("../pages/providers/app.js", import.meta.url),
+  new URL("../views/providers/app.js", import.meta.url),
   "utf8",
 );
 assert.ok(appSource.startsWith(STRINGS_IMPORT), "app.js imports its translations");
 const stringsSource = readFileSync(
-  new URL("../pages/providers/strings.js", import.meta.url),
+  new URL("../views/providers/strings.js", import.meta.url),
   "utf8",
 );
 assert.match(stringsSource, /^export const strings = \{$/m);

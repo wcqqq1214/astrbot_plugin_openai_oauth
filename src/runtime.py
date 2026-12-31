@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import ExitStack
 from contextvars import Context as TaskContext
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,7 @@ _credential_coordinator: LocalCredentialCoordinator | None = None
 _local_codex_store: LocalCodexStore | None = None
 _remove_source_guard: Any = None
 _remove_image_bridge: Any = None
-_remove_citation_bridge: Any = None
+_dashboard_hooks: ExitStack | None = None
 _credential_sealer: FernetCredentialSealer | None = None
 _startup_error: str | None = None
 
@@ -303,7 +304,7 @@ def preload_tiers(source_id: str) -> None:
 
 async def initialize(context: Context) -> None:
     """Migrate storage and replace model instances retained across plugin reloads."""
-    global _remove_image_bridge, _remove_citation_bridge
+    global _remove_image_bridge, _dashboard_hooks
     from .provider import ProviderOpenAICodex
 
     coordinator = get_coordinator()
@@ -354,13 +355,24 @@ async def initialize(context: Context) -> None:
             else type(exc).__name__
         )
         logger.warning("OpenAI Subscribe image bridge disabled: %s", detail)
-    if _remove_citation_bridge is None:
-        try:
-            _remove_citation_bridge = chatui_citations.install()
-        except (ImportError, AttributeError, TypeError, ValueError) as exc:
-            logger.debug(
-                "OpenAI Subscribe ChatUI activity updates unavailable: %s", exc
-            )
+    if _dashboard_hooks is None:
+        _dashboard_hooks = _install_dashboard_hooks()
+
+
+def _install_dashboard_hooks() -> ExitStack:
+    from . import web_api
+
+    with ExitStack() as hooks:
+        for label, install in (
+            ("legacy pages", web_api.install_legacy_pages),
+            ("ChatUI", chatui_citations.install),
+        ):
+            try:
+                if remove := install():
+                    hooks.callback(remove)
+            except (ImportError, AttributeError, TypeError, ValueError) as exc:
+                logger.debug("OpenAI Subscribe %s unavailable: %s", label, exc)
+        return hooks.pop_all()
 
 
 async def close_http_transports() -> None:
@@ -376,11 +388,11 @@ async def close_http_transports() -> None:
 
 def terminate() -> None:
     """Remove AstrBot integration hooks when the plugin is unloaded."""
-    global _context, _remove_source_guard, _remove_image_bridge, _remove_citation_bridge
+    global _context, _remove_source_guard, _remove_image_bridge, _dashboard_hooks
     _context = None
-    if _remove_citation_bridge is not None:
-        _remove_citation_bridge()
-        _remove_citation_bridge = None
+    if _dashboard_hooks is not None:
+        _dashboard_hooks.close()
+        _dashboard_hooks = None
     if _remove_image_bridge is not None:
         _remove_image_bridge()
         _remove_image_bridge = None

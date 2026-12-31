@@ -12,7 +12,7 @@ from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from functools import wraps
-from inspect import isasyncgenfunction, iscoroutinefunction, signature
+from inspect import isasyncgenfunction, iscoroutinefunction, signature, unwrap
 from itertools import accumulate
 from typing import Any
 from urllib.parse import urlsplit
@@ -511,7 +511,8 @@ def install() -> Callable[[], None]:
         else "_iter_llm_responses"
     )
     stream = getattr(runner, stream_name)
-    if not iscoroutinefunction(consume) or not isasyncgenfunction(stream):
+    # The fallback bridge wraps older runners in a synchronous dispatcher.
+    if not iscoroutinefunction(consume) or not isasyncgenfunction(unwrap(stream)):
         raise TypeError("WebChat citation hooks are unavailable")
     signature(consume).bind(None, None)
     if stream_name == "_recorded_responses":
@@ -657,23 +658,7 @@ def install() -> Callable[[], None]:
             content["message"] = _display_parts(content["message"], refs)
         return entry
 
-    from astrbot.dashboard.services.plugin_page_service import PluginPageService
-
-    roots = PluginPageService.resolve_plugin_pages_root
-
-    @wraps(roots)
-    async def pages_root(self, plugin):
-        # Some hosts discover views/ before pages/ even without chat-message
-        # support. Keep the existing Providers entry and its scoped assets.
-        if plugin.name == "astrbot_plugin_openai_oauth":
-            root = self.get_plugin_root_dir(plugin)
-            pages = (root / "pages").resolve()
-            pages.relative_to(root)
-            return pages
-        return await roots(self, plugin)
-
     hooks = (
-        (PluginPageService, "resolve_plugin_pages_root", pages_root, roots),
         (chat_service, "serialize_history_entry", serialize_entry, serialize_history),
         (internal, "try_capture_follow_up", capture_follow_up, capture),
         (service, "build_chat_stream", build_chat_stream, build),

@@ -1,158 +1,62 @@
 # Changelog
 
-## [v2.12.9] - 2026-12-28
+## [v2.12.13] - 2026-12-30
 
 ### 修复
 
-- 修复旧版 AstrBot 非流式展示时，交付状态不明仍可能切换备用模型的问题。
-- 防止 SSE 解压失败、托管工具启动后遭内容过滤或图片续问返回空结果时重复提交请求。
-- 账号自动轮换期间，若路由超时打断 WebSocket 发送，停止重发。
+- 工具订阅搜索来源、当前渠道回退到纯文本时，过滤首句里跨分片的内部引用标记。正常文字仍立即输出。
+- 工具明确接管参考资料后，流式消息不再重复附上来源列表。完整响应保留来源，未接管、回调异常和普通回复沿用原有书目。
 
-### Fixes
+### Fixed
 
-- Prevent fallback after uncertain delivery in non-streaming mode on older AstrBot versions.
-- Prevent replay on SSE decompression errors and on filtered or empty image follow-up responses after hosted tool activity.
-- Stop replay when the account routing deadline interrupts a WebSocket send.
+- Filter private citation handles split across text deltas in the plain fallback for a request with a source observer. Forward ordinary text immediately.
+- Skip the temporary source footer when the matching observer explicitly accepts bibliography rendering. Keep sources on the completed response and retain the streaming footer on failure or ordinary replies.
 
-## [v2.12.8] - 2026-12-28
+## [v2.12.12] - 2026-12-30
 
-### 优化与修复
+### 修复
 
-- 按账号缓存模型档位能力 15 分钟，重启后可复用。服务端明确拒绝档位时清除缓存。
-- 同一来源的多个模型合并预加载，按来源和代理隔离进行中的目录请求与失败退避。
+- 加入搜索或视频工具时，保留本次请求的动态工具定义与参数流式回调，避免影响其他插件的预览。新增工具只在当前请求中生效。
+- 请求级工具可选择接收托管搜索使用的公开页面网址。仅在单个匹配的工具调用完成后交付，按调用 ID 核对。回执不含搜索词或整份模型响应。
 
-### Improvements and fixes
+### Fixed
 
-- Cache model tier capabilities per account for 15 minutes across restarts. Invalidate the cache on explicit tier rejection.
-- Coalesce provider preloads and isolate pending catalog requests and failure cooldowns by source and proxy.
+- Preserve request-specific tool schemas and argument observers when adding scoped search or video tools. The additional tools remain local to the request.
+- Let an observer opt in to a bounded list of public URLs from hosted web search. Deliver it with the call ID for one matching tool on completion. Exclude search queries and raw model responses.
 
-## [v2.12.7] - 2026-12-28
+## [v2.12.11] - 2026-12-29
 
-### 优化与修复
+### 修复
 
-- 在支持回退桥接的 AstrBot 中，非流式展示遇到投递结果未知的中断时，阻止备用模型重复生成。覆盖等待响应头时的路由超时和损坏的 SSE 帧。
-- 额度耗尽时优先读取响应中的重置时间，自动轮换时在后台补查用量。提前加载已启用加速档位的模型目录，标准档位不预取。
+- 修复升级 AstrBot 后，侧栏中的 Providers 账号管理入口可能消失的问题。旧版 AstrBot 仍可打开账号管理页，图片生成进度卡不会单独出现在侧栏。
+- 更新后刷新管理面板即可，无需重新登录 ChatGPT 或修改配置。
 
-### Improvements and fixes
+### Fixed
 
-- Prevent fallback replay after uncertain delivery in non-streaming mode on compatible AstrBot runners. Handle routing deadlines during SSE dispatch and corrupt event frames.
-- Use quota reset hints and move missing usage lookups off the automatic failover path. Preload account capabilities for active fast-tier models only.
+- Restored the Providers account management page when it disappears from the sidebar after an AstrBot upgrade. Older versions retain the account page without listing the image progress card as a separate page.
+- Refresh the dashboard after updating. Existing ChatGPT sign-ins and settings are preserved.
 
-## [v2.12.6] - 2026-12-28
+## [v2.12.10] - 2026-12-29
 
-### 优化与修复
+### 自 v2.10.0 以来的变化
 
-- 默认 HTTP SSE 在确认业务请求未写入、TCP 或 TLS 建连失败时，在原预算内最多快速重试两次，分别等待 250 毫秒和 1 秒。写入或读取时断线且结果不明时停止重放。
-- 基准测试记录 HTTP/1.1 连接年龄、上次请求体写完的相对时间、距写完的时长和响应结束后的空闲时长。
+**多轮对话和连续工具调用**。无需修改设置，默认仍使用 HTTP SSE。同一账号和代理下，切换模型或继续提问时可以复用空闲连接，减少重复建连。插件会逐段解析回复和工具参数，减少长回复的处理开销。也可手动选择 WebSocket 或自动模式，增量发送对话历史默认关闭。
 
-### Improvements and fixes
+**连接中断与账号切换**。确认请求尚未发出时，建连失败最多快速重试两次。如果无法确认请求是否送达，或上游工具已经启动，插件会停止自动重发，降低重复生成和重复执行的风险。不同账号的连接相互隔离，登录凭证或代理变更后使用新连接。额度耗尽时，补查用量不再阻塞自动换号。
 
-- Default HTTP SSE retries confirmed pre-send dial or handshake failures after 250 ms and 1 s within the original attempt budget. Ambiguous write and read failures stop replay.
-- Benchmarks report HTTP/1.1 connection age, the previous body write offset, time since that write and idle duration since response release.
+**兼容性**。修复部分 AstrBot 版本中 WebChat 搜索引用无法显示的问题。此前在 Cloud 发布的 v2.10.1 和 v2.11.0 还适配了新版 AstrBot 的对话与工具接口，支持其他插件预览工具参数，并改善了 GPT-6.2 及以上模型的多轮提示词缓存复用。
 
-## [v2.12.5] - 2026-12-28
+**实测范围**。在同一台服务器、同一账号下，用默认 HTTP SSE 对比 v2.11.0 和 v2.12.9 开发版。200 次后续请求中，复用连接的次数从 0 次增加到 196 次。连续两次工具查询使用固定模拟结果，每个模型测了 20 对。全程耗时 P90（约九成请求能在该时间内完成）在 Astra 上从 15.45 秒降到 11.96 秒，在 Sol 上从 12.44 秒降到 10.37 秒，Sol 的结果波动较大。另测 96 对 Sol 冷启动首问，首字 P90 从 5.35 秒增至 5.52 秒，未观察到稳定提速。
 
-### 优化与修复
+### Changes since v2.10.0
 
-- 默认 HTTP SSE 请求跳过 WebSocket 代理解析和连接池初始化。每份不可变凭证快照复用登录摘要，继续校验登录变化、代理和连接归属。
-- WebSocket 预热基准与真实请求共用路由逻辑，并核验首个请求是否命中预热连接。
-- HTTP/1.1 基准记录连接空闲时长、回池状态和淘汰原因。保留现有连接复用与增量解码。
+**Follow-up messages and tool calls**. HTTP SSE remains the default. Models using the same account and proxy can reuse idle connections across turns and model switches. The plugin decodes text and tool arguments incrementally to reduce processing overhead on long replies. WebSocket and automatic mode are optional. Sending only new conversation history is off by default.
 
-### Improvements and fixes
+**Interrupted requests and account switching**. The plugin retries connection failures up to twice when it can confirm the request has not been sent. It stops automatic replay when delivery is uncertain or a hosted tool has started, reducing the risk of duplicate replies and actions. Accounts use separate connections. Changing credentials or proxies starts a new connection pool. When quota runs out, automatic switching can proceed while usage details load in the background.
 
-- Skip WebSocket proxy resolution and pool setup on the default HTTP SSE path. Reuse the login digest within each immutable snapshot while retaining credential, proxy and ownership checks.
-- Use the same route for WebSocket prewarming and dispatch. Verify that the first request uses the prewarmed connection.
-- Record HTTP/1.1 idle durations, pool returns and retirement reasons in benchmarks. Keep connection reuse and incremental decoding enabled.
+**Compatibility**. Fixed missing WebChat search citations on affected AstrBot versions. Cloud releases v2.10.1 and v2.11.0 also added support for updated AstrBot chat and tool interfaces, tool argument previews for other plugins, and improved prompt cache reuse across turns on GPT-6.2 and later.
 
-## [v2.12.4] - 2026-12-28
-
-### 优化与修复
-
-- 默认继续使用 HTTP SSE 和增量解码。同账号的模型目录查询和推理可复用连接，减少长流式响应的重复拼接，并按会话缓存图片缩放结果。
-- 修复仅刷新令牌变化、热重载和跨线程回收时的连接清理。登录标记只保留摘要，移除账号时清除相关状态。
-- WebSocket 续传遇到超长工具调用 ID 或无法无损匹配的参数时回退到完整历史。改进代理信息脱敏、流式错误处理和基准计时。
-
-### Improvements and fixes
-
-- Keep HTTP SSE and incremental decoding as defaults. Reuse connections for model discovery and inference within an account, reduce repeated stream concatenation and cache resized images per session.
-- Retire stale connections on refresh-token rotation and hot reload. Schedule cleanup on the owning event loop and clear login fingerprints when accounts are removed.
-- Fall back to full history for oversized tool call IDs or lossy argument matches in WebSocket continuations. Improve proxy redaction, stream error handling and benchmark timing.
-
-## [v2.12.3] - 2026-12-27
-
-### 优化与修复
-
-- 同一账号来源的多个 Provider 可以复用空闲 HTTP 连接，切换模型时有机会省去一次代理建连和 TLS 握手。每个 Provider 各自维护 Cookie 和请求头。默认仍为 HTTP/1.1 SSE，保留逐事件增量解码。
-- 凭证或代理变化时更换连接池。停用账号、移除 Provider 或卸载插件时停止发放相关连接，正在读取的响应可以正常结束。
-- 修正基准测试将代理 CONNECT 误认为业务请求已经发送的问题。分别记录每次尝试的代理握手、隧道应答、目标握手、请求体写入和失败阶段。
-
-### Improvements and fixes
-
-- Let providers on the same account source reuse idle HTTP connections across model switches. Each provider keeps its own cookies and headers. HTTP/1.1 SSE and incremental event decoding remain the defaults.
-- Rotate connections when credentials or proxy settings change. Stop issuing affected leases when an account is disabled, a provider is removed or the plugin unloads. Let active responses finish.
-- Fix benchmark traces that counted proxy CONNECT as a completed POST. Track proxy TLS, CONNECT responses, origin TLS, request writes and failures for each attempt.
-
-## [v2.12.2] - 2026-12-27
-
-### 优化与修复
-
-- 失败响应里已有上游工具调用记录时，阻止同账号重试、换号重发和协议回退。额度耗尽仍会冷却，尚未交付的本地函数参数仍可恢复。
-- 修复 SDK 读尾或关流报错时可能吞掉调用方取消的问题。内部读尾超时仍保留完整回答。
-- HTTP/1.x 对端明确要求关闭时，终态后直接释放连接。默认仍为 HTTP/1.1 SSE，保留可复用连接的限时读尾和逐事件 JSON 解码。
-- 统一基准测试中类型化事件与 JSON 事件的读尾策略。新增响应创建、首个输出项、推理、工具、正文回调和 HTTP 收尾分阶段计时。
-
-### Improvements and fixes
-
-- Prevent retry, account failover and transport fallback when a failure snapshot shows hosted tool activity. Keep quota cooldown and recovery for undelivered local function arguments.
-- Preserve caller cancellation even when the SDK reports a close error during teardown. An internal drain timeout still preserves a completed answer.
-- Close immediately after completion when an HTTP/1.x peer requests closure. Keep HTTP/1.1 SSE as the default with bounded drains for reusable connections and incremental JSON decoding.
-- Align the typed and JSON benchmark controls through HTTP EOF. Record response creation, first output item, reasoning, tools, text delivery and teardown separately.
-
-## [v2.12.1] - 2026-12-27
-
-### 优化与修复
-
-- 默认仍使用 HTTP/1.1 SSE。正常完成后，即使收到 `[DONE]` 尾帧也会在原有的 100 毫秒上限内读完响应，方便后续请求复用连接。
-- 普通函数的参数还未交付时，明确的临时错误和额度耗尽仍按原有规则重试或切换账号。参数已交给观察者或上游工具已启动时不重放，耗尽的账号仍会进入冷却。
-- 工具已开始但正文尚未输出时，流式请求会发送中断提示并保留错误终态，防止 AstrBot 再调用备用模型。
-- 复用 WebSocket 时，拒绝无法归属到本轮的响应 ID，避免迟到的错误帧引发误重试或误换号。仅带错误码的明确服务故障与 SSE 使用相同的重试预算。
-- 按账号来源临时记住 WebSocket 消息大小上限。自动模式下，超限请求走 HTTP，较小请求仍可复用 WebSocket。更换凭证或配置的代理后清除限制。
-
-### Improvements and fixes
-
-- HTTP/1.1 SSE remains the default. After completion, drain the response within the existing 100 ms deadline even when the server sends a `[DONE]` marker, keeping the connection reusable.
-- Restore retry and account failover on explicit errors before local function arguments reach a consumer. After preview delivery or hosted tool activity, record quota exhaustion without replaying the request.
-- Report an interruption before the first text delta as a streaming error and a terminal failure when a tool has already started. This prevents AstrBot from trying a fallback model in streaming mode.
-- Reject unbound response IDs on reused WebSockets before handling errors. Recognized service error codes without a status follow the same retry budget as SSE.
-- Remember WebSocket message size limits temporarily per account source. Automatic mode sends oversized requests over HTTP and keeps small requests eligible for WebSocket reuse. Changing credentials or the configured proxy clears the limit.
-
-## [v2.12.0] - 2026-12-27
-
-### 新增
-
-- 增加 `http_sse`、`auto` 和 `websocket` 三种聊天上游传输模式。已有配置继续使用 HTTP/1.1 SSE。自动模式在安全条件下可回退 HTTP。
-- 支持按账号、会话和模型隔离的 WebSocket 连接复用。并发生成各用独立连接。可选的增量上下文仅在完整历史匹配时启用，默认关闭。
-
-### 优化与修复
-
-- 在终态后限时读完 SSE 尾部，让 HTTP 连接可以再次使用。凭证轮换时保留正在使用的旧租约，避免并发替换造成连接泄漏。
-- 关闭 SSE 连接时发生的网络错误不再覆盖完整回答、原始异常或主动取消。
-- SSE 继续使用 OpenAI SDK 处理流式分帧和错误。直接读取中间事件的 JSON 字段，减少密集正文和工具参数的解析开销。完整终态保留 SDK 响应对象，从分段事件重建结果时也保留嵌套的 SDK 类型。
-- 两种协议共用原有推理、正文、工具参数预览与用量统计。已推送工具参数或开始原生工具后遇到中断时避免重复生成。
-- 内置 Codex 客户端版本更新至 `0.180.0`。模型与推理强度设置保持不变。
-
-### Added
-
-- Added `http_sse`, `auto` and `websocket` for upstream chat. Existing configurations keep HTTP/1.1 SSE. Automatic mode can fall back to HTTP when safe.
-- Reuse WebSockets within an account, session and model. Concurrent generations use independent sockets. Optional incremental input requires matching history and defaults to off.
-
-### Improved and fixed
-
-- Bound the final SSE drain so the HTTP pool can reuse connections. Keep active leases valid during credential rotation and avoid leaking clients during concurrent replacements.
-- Preserve completed answers, original errors and cancellation if closing an SSE connection raises a network error.
-- Read intermediate SSE events as JSON with the OpenAI SDK to reduce the cost of processing bursts of text or tool arguments. Preserve SDK framing, error handling, the final response object and nested SDK types in responses reconstructed from streamed items.
-- Preserve reasoning, text, argument previews and usage accounting across transports. Avoid replay after tool argument delivery or hosted tool activity.
-- Updated the built-in Codex client version to `0.180.0`. Existing model and reasoning settings are unchanged.
+**Measurements**. We compared v2.11.0 with development build v2.12.9 on one server and account using default HTTP SSE. Connection reuse rose from 0 to 196 out of 200 follow-up requests. With two consecutive tool queries and fixed simulated results, we ran 20 paired trials per model. The 90th percentile of total time fell from 15.45 to 11.96 seconds for Astra and from 12.44 to 10.37 seconds for Sol, with greater uncertainty for Sol. In 96 separate paired trials on fresh connections, Sol's 90th percentile time to first text rose from 5.35 to 5.52 seconds. Cold starts showed no consistent speedup.
 
 ## [v2.11.0] - 2026-12-22
 

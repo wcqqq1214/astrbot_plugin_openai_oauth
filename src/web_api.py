@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Callable
+from functools import wraps
 from typing import Any
 
 from astrbot.api import logger
@@ -411,6 +413,48 @@ async def _handle_account_usage() -> Any:
         {"status": "success", "usage": usage, "account": account},
         headers=_NO_STORE_HEADERS,
     )
+
+
+def install_legacy_pages() -> Callable[[], None] | None:
+    """Expose only Providers on dashboards that treat all views as pages."""
+    from astrbot.dashboard.services.chat_service import ChatService
+
+    if hasattr(ChatService, "get_chat_view"):
+        return None
+    from astrbot.dashboard.services.plugin_page_service import PluginPageService
+
+    roots = PluginPageService.resolve_plugin_pages_root
+    discover = PluginPageService.discover_plugin_pages
+
+    @wraps(roots)
+    async def pages_root(self, plugin):
+        if plugin.name != "astrbot_plugin_openai_oauth":
+            return await roots(self, plugin)
+        root = self.get_plugin_root_dir(plugin)
+        views = (root / "views").resolve()
+        views.relative_to(root)
+        return views
+
+    @wraps(discover)
+    async def standalone_pages(self, plugin):
+        entries = await discover(self, plugin)
+        if plugin.name == "astrbot_plugin_openai_oauth":
+            return [page for page in entries if page.name == "providers"]
+        return entries
+
+    hooks = (
+        (PluginPageService, "resolve_plugin_pages_root", pages_root, roots),
+        (PluginPageService, "discover_plugin_pages", standalone_pages, discover),
+    )
+
+    def remove() -> None:
+        for owner, name, installed, original in hooks:
+            if getattr(owner, name) is installed:
+                setattr(owner, name, original)
+
+    for owner, name, installed, _ in hooks:
+        setattr(owner, name, installed)
+    return remove
 
 
 def register_routes(context: Context) -> None:

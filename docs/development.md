@@ -6,17 +6,18 @@
 
 - `runtime.py`: shared configuration, compatibility validation, and credential coordinator setup.
 - `provider.py`: AstrBot provider adapter, retry handling, account routing, and stream orchestration.
-- `codex_request.py` and `codex_stream.py` shape Responses requests and consume the same events from SSE and WebSocket.
-- `transport_pool.py`, `codex_socket.py` and `continuation.py` manage account-scoped HTTP connections, provider-local clients, exclusive WebSocket leases and exact context matching. See the [transport design](upstream-transport.md) and [benchmark guide](../tests/transport_bench/README.md).
+- `codex_request.py`, `codex_stream.py`: shape Responses requests and consume the same events from SSE and WebSocket.
+- `transport_pool.py`, `codex_socket.py`, `continuation.py`: manage account-scoped HTTP connections, provider-local clients, exclusive WebSocket leases, and exact context matching. See the [transport design](upstream-transport.md), [benchmark results](transport-results.md), and [benchmark guide](../tests/transport_bench/README.md).
 - `codex_search.py`, `scoped_search.py`, `chatui_citations.py`, `bot_citations.py`: native `web_search` call tracking, image search and per-query search filters, ChatUI inline source cards, image-generation loading indicator, duplicate-link collapsing, and platform-adaptive bot citations (inline links, action-row buttons, or trailing source lists).
 - `oauth.py`, `login.py`: OAuth constants/requests, background npm Codex CLI version discovery, device-login sessions, and task cleanup.
 - `web_api.py`: authenticated WebUI endpoints under `/astrbot_plugin_openai_oauth/`.
 - `usage.py`, `effort.py`, `messages.py`: allowance queries and passive response quota windows, per-session reasoning overrides, and localized chat replies.
 - `image_generation.py`, `image_input.py`, `chatui_images.py`, `astrbot_image_bridge.py`: GPT Image generation and reference image editing (`codex_edit_image`), oversized input image resizing, ChatUI image attachment/edit continuity, and optional AstrBot image hooks.
+- `media_input.py`, `video_input.py`: native audio normalization and request-time expansion for audio-capable models, plus on-demand `codex_video_view` metadata, frame, and audio sampling via `ffmpeg`/`ffprobe` on verified current-turn attachments.
 - `credential_store.py`, `credential_seal.py`, `local_codex.py`, `provider_registry.py`, `provider_routing.py`: credential coordination, Fernet sealing, local Codex sync, account registry/migration, and routing budgets.
 - `source_editor.py`, `model_editor.py`: AstrBot source-write guard and model-account selector hooks.
 
-WebUI assets live under `pages/providers/` (translations in `strings.js`). See [the routing & API guide](provider-routing-api.md) for endpoint and dispatch details, and [screenshot notes](../images/README.md) for README capture setup.
+WebUI assets live under `views/providers/` (account management page; translations in `strings.js`) and `views/image_progress/` (ChatUI image-generation progress card). See [the routing & API guide](provider-routing-api.md) for endpoint and dispatch details, and [screenshot notes](../images/README.md) for README capture setup.
 
 ## Streaming tool arguments
 

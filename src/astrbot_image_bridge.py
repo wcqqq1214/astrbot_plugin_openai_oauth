@@ -344,7 +344,15 @@ def install(provider_type: str):
                 added.append(runner._codex_video)
             if added:
                 request = copy(request)
-                request.func_tool = ToolSet(tools=[*tools, *added])
+                # Preserve request-local schemas and stream observers. Neither
+                # the host's list nor the authorized tool identities may change.
+                scoped = (
+                    copy(request.func_tool)
+                    if request.func_tool is not None
+                    else ToolSet()
+                )
+                scoped.tools = [*tools, *added]
+                request.func_tool = scoped
         return await original(runner, provider, request, *args, **kwargs)
 
     def provider_tools(original, runner):
