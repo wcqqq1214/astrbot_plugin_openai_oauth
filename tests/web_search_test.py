@@ -1425,7 +1425,12 @@ class WebSearchConfigIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ):
                 listed = api_payload(await web_api._handle_providers_list())
             self.assertEqual(
-                listed["settings"], {"native_web_search": False, "image_enabled": False}
+                listed["settings"],
+                {
+                    "native_web_search": False,
+                    "image_enabled": False,
+                    "proxy": {"mode": "inherit", "configured": False},
+                },
             )
             self.assertFalse(runtime.native_web_search_enabled())
 

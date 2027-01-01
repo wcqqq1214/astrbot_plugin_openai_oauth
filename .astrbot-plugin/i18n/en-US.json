@@ -16,6 +16,19 @@
       "description": "Codex auth.json path (optional)",
       "hint": "Defaults to $CODEX_HOME/auth.json or ~/.codex/auth.json. In Docker, mount the directory with write access. Reload the plugin after changes."
     },
+    "proxy_mode": {
+      "description": "Proxy mode",
+      "labels": [
+        "Inherit",
+        "Custom proxy",
+        "Direct"
+      ],
+      "hint": "Inherit checks the account, OpenAI Subscribe source, then the environment. Custom and Direct override all three for this plugin only. Reload after changes."
+    },
+    "proxy": {
+      "description": "Proxy URL",
+      "hint": "Enter a full HTTP or HTTPS proxy URL, e.g. http://127.0.0.1:7890. In Docker, 127.0.0.1 refers to the container. Empty or invalid URLs block requests."
+    },
     "upstream_transport": {
       "description": "Codex upstream transport",
       "labels": [

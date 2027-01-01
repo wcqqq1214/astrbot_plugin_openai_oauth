@@ -364,11 +364,12 @@ async def handle_login(event: AstrMessageEvent, action: str | None = None) -> No
     if current_task is not None:
         _command_login_tasks[owner] = current_task
     try:
-        proxy = runtime.get_coordinator().source_settings()["proxy"]
-    except CredentialSourceError:
-        proxy = ""
-    try:
         try:
+            coordinator = runtime.get_coordinator()
+            try:
+                proxy = coordinator.source_settings()["proxy"]
+            except CredentialSourceError:
+                proxy = coordinator.effective_proxy()
             device_auth_id, user_code, interval = await oauth.request_device_user_code(
                 proxy
             )

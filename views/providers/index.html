@@ -66,6 +66,13 @@
             <span class="switch-track"></span>
           </button>
         </section>
+        <section class="setting-card proxy-setting" aria-labelledby="proxy-title">
+          <div class="setting-copy">
+            <strong id="proxy-title" class="setting-title">网络代理</strong>
+            <p id="proxy-summary" class="setting-hint"></p>
+          </div>
+          <button id="proxy-open" class="button small" type="button" aria-haspopup="dialog" disabled>配置</button>
+        </section>
       </div>
 
       <p class="footnote">
@@ -76,6 +83,48 @@
         <span id="privacy"></span>
       </p>
     </main>
+
+    <dialog id="proxy-dialog" class="settings-dialog" aria-labelledby="proxy-heading">
+      <div class="dialog-heading">
+        <h2 id="proxy-heading">网络代理</h2>
+        <button id="proxy-close" class="icon-button" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></svg>
+        </button>
+      </div>
+      <div class="dialog-body settings-body">
+        <div class="field">
+          <span id="proxy-mode" class="field-label">代理模式</span>
+          <div class="segmented" role="group" aria-labelledby="proxy-mode">
+            <button id="proxy-inherit" type="button"></button>
+            <button id="proxy-custom" type="button"></button>
+            <button id="proxy-direct" type="button"></button>
+          </div>
+        </div>
+        <div class="proxy-panels">
+          <div id="proxy-inherit-panel" class="proxy-note">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2.25"/><circle cx="15" cy="12" r="2.25"/><circle cx="9" cy="18" r="2.25"/></svg>
+            <p id="proxy-inherit-note"></p>
+          </div>
+          <div id="proxy-direct-panel" class="proxy-note" aria-hidden="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2.5"/><path d="M8 12h13m-5-5 5 5-5 5"/></svg>
+            <p id="proxy-direct-note"></p>
+          </div>
+          <div id="proxy-custom-panel" class="field" aria-hidden="true">
+            <label id="proxy-label" for="proxy-url">代理地址</label>
+            <input id="proxy-url" class="text-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="proxy-hint" />
+            <p id="proxy-hint" class="field-hint"></p>
+          </div>
+        </div>
+        <div class="proxy-feedback">
+          <p id="proxy-error" role="alert" hidden></p>
+          <p id="proxy-help" class="field-hint"></p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="proxy-cancel" type="button" class="button quiet"></button>
+        <button id="proxy-save" type="button" class="button primary"></button>
+      </div>
+    </dialog>
 
     <dialog id="login-dialog" aria-labelledby="instructions-title">
       <div class="dialog-heading">
@@ -125,6 +174,7 @@
           </span>
         </div>
         <p id="error" class="error" role="alert" hidden></p>
+        <button id="login-proxy" class="link-button" type="button" aria-haspopup="dialog" hidden></button>
       </div>
       <div class="actions">
         <button id="cancel" class="button quiet" type="button" hidden>取消登录</button>

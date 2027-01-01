@@ -12,6 +12,10 @@ from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from urllib.parse import urlsplit
+
+# Keep direct connections distinct from environment-based routes in cache keys.
+DIRECT_PROXY = "direct://"
 
 _CREDENTIAL_SCHEMA_VERSION = 1
 # Stored credential records start with this marker once encrypted at rest.
@@ -453,6 +457,7 @@ class CredentialCoordinator:
         usage_cache_ttl_seconds: int = 30,
     ) -> None:
         self._config_manager = config_manager
+        self._proxy_override: str | None = ""
         self.provider_type = provider_type
         self.default_source_id = default_source_id
         self.default_source_factory = default_source_factory
@@ -532,12 +537,51 @@ class CredentialCoordinator:
     def read_snapshot(self, source_id: str) -> CredentialSnapshot:
         return self._snapshot_from_source(source_id, self.source(source_id))
 
+    @staticmethod
+    def proxy_override(mode: str, address: str) -> str | None:
+        """Return None for invalid settings so requests cannot fall back to direct."""
+        if mode == "inherit":
+            return ""
+        if mode == "direct":
+            return DIRECT_PROXY
+        value = _as_string(address).strip()
+        if mode != "custom" or any(c.isspace() for c in value):
+            return None
+        try:
+            url = urlsplit(value)
+            if (
+                url.scheme in {"http", "https"}
+                and url.hostname
+                and url.port != 0
+                and url.path in {"", "/"}
+                and not url.query
+                and not url.fragment
+            ):
+                return value
+        except ValueError:
+            return None
+        return None
+
+    def configure_proxy(self, mode: str, address: str) -> None:
+        self._proxy_override = self.proxy_override(mode, address)
+
+    def effective_proxy(self, source: dict[str, Any] | None = None) -> str:
+        """New logins have no account yet, so they inherit the gateway directly."""
+        if self._proxy_override is None:
+            raise CredentialError(
+                "Invalid plugin proxy. Configure an HTTP or HTTPS proxy URL.",
+                code="invalid_proxy",
+            )
+        if self._proxy_override:
+            return self._proxy_override
+        gateway = subscription_gateway(self.config(), self.provider_type) or {}
+        return _as_string((source or {}).get("proxy") or gateway.get("proxy"))
+
     def source_settings(self, source_id: str | None = None) -> dict[str, str]:
         """Return only non-secret source settings required by control-plane calls."""
         source = self.source(source_id or self.default_source_id)
-        gateway = subscription_gateway(self.config(), self.provider_type) or {}
         return {
-            "proxy": _as_string(source.get("proxy") or gateway.get("proxy")),
+            "proxy": self.effective_proxy(source),
             "originator": _as_string(source.get("originator")),
             "user_agent": _as_string(source.get("user_agent")),
         }

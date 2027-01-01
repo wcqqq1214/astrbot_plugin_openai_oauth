@@ -16,6 +16,19 @@
       "description": "Codex auth.json のパス（任意）",
       "hint": "空欄時は $CODEX_HOME/auth.json または ~/.codex/auth.json を読み込みます。Docker ではディレクトリ全体を書き込み可能でマウントしてください。変更後はプラグインを再読み込みしてください。"
     },
+    "proxy_mode": {
+      "description": "プロキシモード",
+      "labels": [
+        "既存の設定を継承",
+        "カスタムプロキシ",
+        "直接接続"
+      ],
+      "hint": "継承時はアカウント、OpenAI Subscribe、環境設定の順で参照します。他のモードはこのプラグインのみで優先されます。変更後に再読み込みしてください。"
+    },
+    "proxy": {
+      "description": "プロキシ URL",
+      "hint": "HTTP または HTTPS の完全な URL（例 http://127.0.0.1:7890）を入力してください。Docker では 127.0.0.1 はコンテナ自身です。空欄や無効な URL の場合、リクエストを送信しません。"
+    },
     "upstream_transport": {
       "description": "Codex アップストリーム通信方式",
       "labels": [

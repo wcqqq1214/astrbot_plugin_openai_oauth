@@ -183,7 +183,17 @@ Use device-code login—no Node.js or Codex CLI installation is required on the 
 
 ### Need a proxy?
 
-Set `proxy` on the **OpenAI Subscribe** source, or configure `HTTP_PROXY` / `HTTPS_PROXY` environment variables. An `unsupported_country_region_territory` error means your exit IP region or account is restricted by OpenAI.
+Open **Providers → Network proxy → Configure** or **Plugin settings → Proxy mode**. Both edit the same settings. Changes saved in Providers apply immediately to new requests. Active requests and device login sessions keep their original route. AstrBot’s global settings stay unchanged.
+
+Providers hides the saved address. Leave the field blank to keep it, or enter a replacement. Changing modes preserves the address. If device login fails, open Network proxy from the login dialog and retry after saving.
+
+- **Inherit** (default) checks the account, the OpenAI Subscribe source (Advanced settings → Proxy URL), then the environment. A new WebUI login starts with the source proxy.
+- **Custom proxy** overrides all three. Enter a full HTTP or HTTPS proxy URL such as `http://127.0.0.1:7890`. An empty or invalid URL blocks requests.
+- **Direct** ignores account, source and environment proxies. Switch back to Inherit to restore the previous settings.
+
+The mode applies only to requests from the plugin, including device login, token refresh, usage, models, chat (HTTP SSE and WebSocket), image generation and Codex version checks. Your browser uses its own network settings for the authorization page. In Docker, `127.0.0.1` refers to the container itself. Use a proxy address reachable from the container.
+
+An `unsupported_country_region_territory` error means your exit IP region or account is restricted by OpenAI.
 
 ## Security and disclaimer
 

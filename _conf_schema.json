@@ -5,6 +5,21 @@
     "default": "",
     "hint": "留空默认读取 $CODEX_HOME/auth.json 或 ~/.codex/auth.json。Docker 环境需挂载整个目录并赋予写权限。修改后需重载插件。"
   },
+  "proxy_mode": {
+    "description": "代理模式",
+    "type": "string",
+    "default": "inherit",
+    "options": ["inherit", "custom", "direct"],
+    "labels": ["跟随现有配置", "自定义代理", "强制直连"],
+    "hint": "跟随现有配置时依次使用账号、OpenAI Subscribe 来源和环境代理。自定义代理或强制直连会覆盖以上设置，仅影响本插件。修改后重载插件。"
+  },
+  "proxy": {
+    "description": "代理地址",
+    "type": "string",
+    "default": "",
+    "condition": {"proxy_mode": "custom"},
+    "hint": "填写完整 HTTP 或 HTTPS 代理地址，例如 http://127.0.0.1:7890。Docker 中 127.0.0.1 指向容器本身。留空或格式错误时不会回退直连。"
+  },
   "upstream_transport": {
     "description": "Codex 上游传输协议",
     "type": "string",

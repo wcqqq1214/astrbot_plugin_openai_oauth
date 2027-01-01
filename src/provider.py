@@ -68,6 +68,7 @@ from .codex_stream import (
 )
 from .continuation import digest
 from .credential_store import (
+    DIRECT_PROXY,
     CredentialCooldownError,
     CredentialError,
     CredentialPersistenceError,
@@ -513,10 +514,17 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
         )
 
     def _create_http_client(self, provider_config: dict) -> httpx.AsyncClient:
-        # Keep the framework's trust roots, SDK module and proxy semantics.
+        # AstrBot builds the SDK template before an account is selected. Avoid
+        # parsing unrelated proxy settings here. source_transport passes a fresh
+        # config with the effective route for every actual client.
+        proxy = (
+            DIRECT_PROXY
+            if provider_config is self.provider_config
+            else provider_config.get("proxy")
+        )
         module = _httpx_module()
         return module.AsyncClient(
-            proxy=provider_config.get("proxy") or None,
+            **oauth.http_proxy_options(proxy),
             verify=tls_context(),
             http2=False,
             limits=module.Limits(
@@ -1501,10 +1509,11 @@ class ProviderOpenAICodex(CodexStreamMixin, ProviderOpenAIResponses):
                 continue
             if registry.service_tier(source) != "standard":
                 # Explicit login changes must re-read the active account.
-                key = None
-                if only is None:
-                    proxy = coordinator.source_settings(source)["proxy"] or ""
-                    key = (id(coordinator), source, proxy)
+                try:
+                    proxy = coordinator.source_settings(source)["proxy"]
+                except CredentialError:
+                    continue
+                key = (id(coordinator), source, proxy) if only is None else None
                 runtime.run_background(preload(source), preload=key)
         return only in sources
 

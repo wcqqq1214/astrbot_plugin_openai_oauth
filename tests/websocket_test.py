@@ -1068,6 +1068,13 @@ class WebSocketTests(RoutingFixture):
         finally:
             context.reset(token)
 
+    def test_explicit_routes_ignore_environment(self):
+        with patch.object(ws, "getproxies", side_effect=AssertionError):
+            self.assertEqual(ws.resolve_proxy(ws.DIRECT_PROXY), "")
+            self.assertEqual(
+                ws.resolve_proxy("http://custom:7890"), "http://custom:7890"
+            )
+
     def test_resolve_proxy_matches_httpx_rules(self):
         self.assertEqual(ws.resolve_proxy("127.0.0.1:7890"), "http://127.0.0.1:7890")
         codex_ws = "wss://chatgpt.com/backend-api/codex/responses"

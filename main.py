@@ -76,8 +76,12 @@ class OpenAI_OAuth_Plugin(Star):
 
     async def _refresh_codex_version(self) -> None:
         while True:
-            gateway = runtime.get_coordinator().providers.gateway() or {}
-            await oauth.refresh_published_version(gateway.get("proxy") or None)
+            try:
+                proxy = runtime.get_coordinator().effective_proxy()
+            except CredentialError as exc:
+                logger.warning("Skipping Codex version check: %s", exc.code)
+            else:
+                await oauth.refresh_published_version(proxy or None)
             await asyncio.sleep(6 * 60 * 60)
 
     @filter.command("usage")
