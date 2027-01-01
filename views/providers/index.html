@@ -12,8 +12,8 @@
       <header class="page-heading">
         <div class="heading-copy">
           <h1 id="title">Providers</h1>
+          <span id="updated" class="updated" role="status"></span>
         </div>
-        <span id="updated" class="updated" role="status"></span>
         <button id="usage" class="icon-button" type="button" aria-label="刷新状态">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M20 12a8 8 0 1 1-2.34-5.66" />
@@ -33,6 +33,9 @@
 
       <div class="feature-settings">
         <section id="search-setting" class="setting-card" aria-labelledby="web-search-title">
+          <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>
+          </svg>
           <div class="setting-copy">
             <strong id="web-search-title" class="setting-title">原生网络搜索</strong>
             <p id="web-search-hint" class="setting-hint"></p>
@@ -50,6 +53,9 @@
           </button>
         </section>
         <section id="image-setting" class="setting-card" aria-labelledby="image-title">
+          <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="1.75"/><path d="m4 18 5-5 3 3 4-5 5 6"/>
+          </svg>
           <div class="setting-copy">
             <strong id="image-title" class="setting-title">GPT Image 生图</strong>
             <p id="image-hint" class="setting-hint"></p>
@@ -66,22 +72,26 @@
             <span class="switch-track"></span>
           </button>
         </section>
-        <section class="setting-card proxy-setting" aria-labelledby="proxy-title">
-          <div class="setting-copy">
-            <strong id="proxy-title" class="setting-title">网络代理</strong>
-            <p id="proxy-summary" class="setting-hint"></p>
-          </div>
-          <button id="proxy-open" class="button small" type="button" aria-haspopup="dialog" disabled>配置</button>
-        </section>
       </div>
 
-      <p class="footnote">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="4.5" y="11" width="15" height="10" rx="2" />
-          <path d="M8 11V7.5a4 4 0 0 1 8 0V11" />
-        </svg>
-        <span id="privacy"></span>
-      </p>
+      <footer class="view-footer">
+        <p class="footnote">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="4.5" y="11" width="15" height="10" rx="2" />
+            <path d="M8 11V7.5a4 4 0 0 1 8 0V11" />
+          </svg>
+          <span id="privacy"></span>
+        </p>
+        <button id="proxy-open" type="button" aria-labelledby="proxy-title proxy-summary" aria-haspopup="dialog" aria-controls="proxy-dialog" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16"/>
+            <circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>
+          </svg>
+          <span id="proxy-title">网络代理</span>
+          <span id="proxy-summary"></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+      </footer>
     </main>
 
     <dialog id="proxy-dialog" class="settings-dialog" aria-labelledby="proxy-heading">
@@ -209,7 +219,10 @@
             <button id="settings-routing-fixed" type="button" aria-pressed="true">固定账号</button>
             <button id="settings-routing-auto" type="button" aria-pressed="false">自动回退</button>
           </div>
-          <p id="settings-routing-help" class="field-hint"></p>
+          <div class="routing-hints field-hint">
+            <p id="settings-routing-help"></p>
+            <p id="settings-routing-spacer" aria-hidden="true"></p>
+          </div>
         </div>
         <div class="field">
           <label id="settings-speed-label" for="settings-speed">响应速度</label>

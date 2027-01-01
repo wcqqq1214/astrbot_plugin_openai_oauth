@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.13"><img src="https://img.shields.io/badge/version-2.12.13-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.13"></a>
+  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.13.0"><img src="https://img.shields.io/badge/version-2.13.0-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.13.0"></a>
   <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/wcqqq1214/astrbot_plugin_openai_oauth/test.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests" alt="Tests"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-%E2%89%A54.27.1-0EA5E9?style=flat-square" alt="AstrBot ≥ 4.27.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-%E2%89%A53.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python ≥ 3.12"></a>
@@ -40,7 +40,7 @@
 使用 ChatGPT 订阅内置的 Codex 额度，不消耗 OpenAI API 余额。需要 **AstrBot 4.27.1+** 和支持 Codex 的 ChatGPT 账号。
 
 > [!NOTE]
-> **[v2.12.13 更新说明](CHANGELOG.md)** 图文工具接管参考资料时，流式首句不再显示内部引用标记和重复书目。
+> **[v2.13.0 更新说明](CHANGELOG.md)** 支持为插件单独设置代理，首次设备码登录也会使用所选配置。
 
 ## 快速开始
 
@@ -146,14 +146,16 @@
 
 ## 插件设置
 
-已有配置无需迁移，修改 `codex_auth_path` 或 `chat_language` 后需重载插件。
+已有配置无需迁移；修改 `codex_auth_path`、`proxy_mode`、`proxy` 或 `chat_language` 后需重载插件（在 **Providers → 网络代理** 保存代理时会立即对新请求生效）。
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `codex_auth_path` | 留空 | 本地 Codex `auth.json` 路径；留空时读取 `$CODEX_HOME/auth.json` 或 `~/.codex/auth.json`。 |
-| `upstream_transport` | `http_sse` | Codex 上游传输协议：`http_sse` 使用 HTTP/1.1 SSE；`auto` 优先 WebSocket，握手不可用或发送前发现超限时回退 HTTP；`websocket` 仅使用 WebSocket。 |
-| `websocket_incremental` | `false` | 实验性选项。仅在同一连接上确认完整历史逐项匹配时，才用 `previous_response_id` 发送新增内容；可减少上传量，但不保证减少 token。 |
-| `chat_language` | `auto` | 命令回复与错误提示语言（`auto`、`zh-CN`、`en-US`、`ru-RU`、`ja-JP`）；插件页面语言跟随管理面板。 |
+| `proxy_mode` | `inherit` | 插件代理模式：`inherit` 跟随现有配置，`custom` 使用自定义代理，`direct` 强制直连。 |
+| `proxy` | 留空 | 仅 `custom` 模式生效，填写完整 HTTP/HTTPS 代理地址；留空或无效时不会回退直连。 |
+| `upstream_transport` | `http_sse` | 上游传输协议：`http_sse`（默认）、`auto`（WebSocket 优先，握手失败或超限时回退 HTTP）、`websocket`（仅 WS）。 |
+| `websocket_incremental` | `false` | 实验性。仅在同一连接历史完全一致时传新增内容；可省上传，不保证省 token。 |
+| `chat_language` | `auto` | 命令回复与错误提示语言（`auto`、`zh-CN`、`en-US`、`ru-RU`、`ja-JP`）；页面语言跟随管理面板。 |
 | `image_enabled` | `false` | 开启 GPT Image 对话生图、改图与 `/draw` 命令。 |
 | `image_account` | 留空 | 指定允许生图的账号 ID；留空时跟随当前对话使用的账号。 |
 
@@ -183,17 +185,17 @@
 
 ### 需要配置代理？
 
-打开 **Providers → 网络代理 → 配置**，或进入 **插件配置 → 代理模式**。两个入口共用一份配置。在 Providers 中保存后，新请求立即使用新设置，正在进行的请求和设备码登录沿用原设置。无需修改 AstrBot 全局代理。
+可在 **Providers → 页面底部「网络代理」** 或 **插件设置 → 代理模式** 中配置（两者共用同一份配置，不影响 AstrBot 全局代理）：
 
-Providers 不显示已保存的代理地址。留空可沿用原地址，填写新地址可替换。切换模式会保留原地址。若获取设备码失败，可从登录弹窗打开网络代理，保存后重试。
+- **跟随现有配置**（默认）：按账号 → **OpenAI Subscribe** 来源（高级配置 → 代理地址）→ 环境代理顺序查找；WebUI 新增账号时从来源代理开始。
+- **自定义代理**：填写完整 HTTP/HTTPS 地址（如 `http://127.0.0.1:7890`），覆盖以上三处；留空或无效时不会回退直连。
+- **强制直连**：忽略所有代理设置；切回跟随模式即可恢复。
 
-- **跟随现有配置**（默认）：按账号、OpenAI Subscribe 来源（高级配置 → 代理地址）、环境代理的顺序选择。WebUI 新增账号时从来源代理开始查找。
-- **自定义代理**：填写完整的 HTTP 或 HTTPS 代理地址，例如 `http://127.0.0.1:7890`。该地址覆盖账号、来源和环境代理。地址为空或格式错误时不会回退直连。
-- **强制直连**：忽略账号、来源和环境代理。切回跟随模式即可恢复之前的设置。
+**补充说明**：
 
-设置仅影响插件发出的请求，包括设备码登录、刷新凭据、查询额度和模型、对话（HTTP SSE / WebSocket）、生图和 Codex 版本检查。浏览器打开授权页时使用浏览器自己的网络设置。Docker 中的 `127.0.0.1` 指容器本身，请填写容器可访问的代理地址。
-
-若报错 `unsupported_country_region_territory`，说明当前出口 IP 地区或账号受 OpenAI 限制。
+- Providers 中保存后立即对新请求生效，进行中的请求与设备码登录沿用原路由；页面不回显已保存的地址（留空沿用、输入新值替换、切换模式保留）。设备码获取失败时可直接在登录弹窗中打开网络代理。
+- 仅作用于插件自身请求（设备码登录、凭据刷新、额度与模型查询、对话、生图、版本检查）；浏览器授权页使用浏览器自身网络。Docker 中 `127.0.0.1` 指容器本身。
+- 若报错 `unsupported_country_region_territory`，说明出口 IP 地区或账号受 OpenAI 限制。
 
 ## 安全与说明
 

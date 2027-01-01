@@ -195,7 +195,6 @@ function applyLocale(locale) {
     "proxy-help": t.proxyHelp,
     "proxy-inherit-note": t.proxyInheritNote,
     "proxy-direct-note": t.proxyDirectNote,
-    "proxy-open": t.proxyOpen,
     "login-proxy": t.proxyTitle,
     "proxy-cancel": t.cancelEdit,
     "image-title": t.imageTitle,
@@ -203,6 +202,7 @@ function applyLocale(locale) {
   }))
     byId(id).textContent = value;
   featureSwitches.forEach(renderFeature);
+  byId("proxy-open").setAttribute("title", t.proxyOpen + " · " + t.proxyTitle);
   byId("proxy-close").setAttribute("aria-label", t.close);
   renderProxy();
   closeButton.setAttribute("aria-label", t.close);
@@ -801,16 +801,19 @@ function renderProxy() {
   save.textContent = t.saveName;
   save.setAttribute("aria-busy", String(proxyBusy));
   save.setAttribute("aria-label", proxyBusy ? t.saving : t.saveName);
-  save.disabled = proxyBusy || (proxyMode === savedProxy?.mode && !(custom && proxyUrl.value.trim()));
+  const missingCustomUrl = custom && !savedProxy?.configured && !proxyUrl.value.trim();
+  save.disabled = proxyBusy || missingCustomUrl || (proxyMode === savedProxy?.mode && !(custom && proxyUrl.value.trim()));
 }
 
 function openProxy() {
   if (!savedProxy || proxyBusy) return;
   proxyMode = savedProxy.mode;
   proxyUrl.value = "";
+  proxyUrl.removeAttribute("aria-invalid");
   byId("proxy-error").hidden = true;
   renderProxy();
   proxyDialog.showModal();
+  (proxyMode === "custom" ? proxyUrl : byId("proxy-" + proxyMode)).focus();
 }
 
 async function saveProxy() {
@@ -820,6 +823,7 @@ async function saveProxy() {
   const notice = byId("proxy-error");
   notice.hidden = true;
   proxyBusy = true;
+  let focusProxyUrl = false;
   renderProxy();
   try {
     const result = await bridge.apiPost("settings/update", { proxy });
@@ -827,21 +831,29 @@ async function saveProxy() {
     savedProxy = result.settings.proxy;
     proxyMutation = ++mutationSeq;
     proxyUrl.value = "";
+    proxyUrl.removeAttribute("aria-invalid");
     proxyDialog.close();
   } catch (reason) {
     notice.textContent = t.errors[reason?.message] || t.errors.save_failed;
     notice.hidden = false;
+    if (reason?.message === "invalid_proxy" || proxyMode === "custom") {
+      proxyUrl.setAttribute("aria-invalid", "true");
+      focusProxyUrl = true;
+    }
   } finally {
     proxyBusy = false;
     renderProxy();
+    if (focusProxyUrl) proxyUrl.focus();
   }
 }
 
 for (const mode of Object.keys(proxyModes)) {
   byId("proxy-" + mode).addEventListener("click", () => {
     proxyMode = mode;
+    proxyUrl.removeAttribute("aria-invalid");
     byId("proxy-error").hidden = true;
     renderProxy();
+    if (mode === "custom") proxyUrl.focus();
   });
 }
 byId("proxy-open").addEventListener("click", openProxy);
@@ -850,13 +862,26 @@ byId("proxy-save").addEventListener("click", saveProxy);
 for (const id of ["proxy-cancel", "proxy-close"]) {
   byId(id).addEventListener("click", () => proxyDialog.close());
 }
+proxyDialog.addEventListener("click", (event) => {
+  if (event.target === proxyDialog && !proxyBusy) proxyDialog.close();
+});
 proxyDialog.addEventListener("cancel", (event) => {
   if (proxyBusy) event.preventDefault();
 });
-proxyDialog.addEventListener("close", () => { proxyUrl.value = ""; });
+proxyDialog.addEventListener("close", () => {
+  proxyUrl.value = "";
+  proxyUrl.removeAttribute("aria-invalid");
+});
 proxyUrl.addEventListener("input", () => {
+  proxyUrl.removeAttribute("aria-invalid");
   byId("proxy-error").hidden = true;
   renderProxy();
+});
+proxyUrl.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !byId("proxy-save").disabled) {
+    event.preventDefault();
+    saveProxy();
+  }
 });
 
 async function loadProviders() {
@@ -1170,6 +1195,8 @@ function renderSettings() {
   }
   byId("settings-routing-help").textContent =
     mode === "auto" ? t.routingAutoHelp : t.routingFixedHelp;
+  byId("settings-routing-spacer").textContent =
+    mode === "auto" ? t.routingFixedHelp : t.routingAutoHelp;
   settingsSpeedSelect.value = session.draft.service_tier;
   settingsSpeedSelect.disabled = busy;
   const dirty = Object.keys(settingsChanges(session)).length > 0;
@@ -1478,6 +1505,7 @@ function renderLogin() {
           : t.restart;
   startButton.hidden = !formPhases.includes(phase);
   startButton.disabled = phase === "requesting" || cancelling;
+  startButton.setAttribute("aria-busy", String(phase === "requesting"));
   doneButton.textContent = t.done;
   doneButton.hidden = phase !== "success";
   closeButton.disabled = phase === "requesting" || phase === "saving";

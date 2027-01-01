@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.12.13"><img src="https://img.shields.io/badge/version-2.12.13-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.12.13"></a>
+  <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/releases/tag/v2.13.0"><img src="https://img.shields.io/badge/version-2.13.0-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Version 2.13.0"></a>
   <a href="https://github.com/wcqqq1214/astrbot_plugin_openai_oauth/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/wcqqq1214/astrbot_plugin_openai_oauth/test.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests" alt="Tests"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-%E2%89%A54.27.1-0EA5E9?style=flat-square" alt="AstrBot ≥ 4.27.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-%E2%89%A53.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python ≥ 3.12"></a>
@@ -40,7 +40,7 @@
 Uses the Codex quota included with your ChatGPT subscription rather than an OpenAI API balance. Requires **AstrBot 4.27.1+** and a ChatGPT account with Codex access.
 
 > [!NOTE]
-> **[What's new in v2.12.13](CHANGELOG.md)** Hide internal citation handles and duplicate footers when a tool takes responsibility for displaying its sources.
+> **[What's new in v2.13.0](CHANGELOG.md)** Set a proxy for this plugin alone. Your selection also applies to the first device login.
 
 ## Quick start
 
@@ -146,14 +146,16 @@ Supported levels: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (mo
 
 ## Plugin settings
 
-Existing configurations need no migration. Reload the plugin after changing `codex_auth_path` or `chat_language`.
+Existing configurations need no migration. Reload the plugin after changing `codex_auth_path`, `proxy_mode`, `proxy`, or `chat_language` (saving via **Providers → Network proxy** applies to new requests immediately).
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `codex_auth_path` | *(empty)* | Path to local Codex `auth.json`. Defaults to `$CODEX_HOME/auth.json` or `~/.codex/auth.json`. |
-| `upstream_transport` | `http_sse` | Codex upstream transport: `http_sse` uses HTTP/1.1 SSE; `auto` prefers WebSocket with safe HTTP fallback when upgrade fails or a request is oversized before send; `websocket` requires WebSocket. |
-| `websocket_incremental` | `false` | Experimental. Send only new input with `previous_response_id` after verifying the full history on the same connection. Can reduce uploads without guaranteeing fewer tokens. |
-| `chat_language` | `auto` | Language for command replies and chat errors (`auto`, `zh-CN`, `en-US`, `ru-RU`, `ja-JP`); plugin page UI follows the dashboard language. |
+| `proxy_mode` | `inherit` | Plugin proxy mode: `inherit` (existing settings), `custom` (custom URL), or `direct` (no proxy). |
+| `proxy` | *(empty)* | Full HTTP/HTTPS proxy URL for `custom` mode. Empty or invalid URLs block requests instead of falling back to direct. |
+| `upstream_transport` | `http_sse` | Upstream transport: `http_sse` (default), `auto` (prefer WebSocket, fallback to HTTP on upgrade failure or oversized requests), or `websocket`. |
+| `websocket_incremental` | `false` | Experimental. Sends only new input when history matches on the same connection. Cuts uploads, not guaranteed to cut tokens. |
+| `chat_language` | `auto` | Language for command replies and chat errors (`auto`, `zh-CN`, `en-US`, `ru-RU`, `ja-JP`); the page follows the dashboard language. |
 | `image_enabled` | `false` | Enable in-chat GPT Image generation, image editing, and `/draw`. |
 | `image_account` | *(empty)* | Restrict image generation to a specific account ID; blank follows the active chat account. |
 
@@ -183,17 +185,17 @@ Use device-code login—no Node.js or Codex CLI installation is required on the 
 
 ### Need a proxy?
 
-Open **Providers → Network proxy → Configure** or **Plugin settings → Proxy mode**. Both edit the same settings. Changes saved in Providers apply immediately to new requests. Active requests and device login sessions keep their original route. AstrBot’s global settings stay unchanged.
+Configure it under **Providers → Network proxy** (footer) or **Plugin settings → Proxy mode**. Both edit the same settings without changing AstrBot's global proxy:
 
-Providers hides the saved address. Leave the field blank to keep it, or enter a replacement. Changing modes preserves the address. If device login fails, open Network proxy from the login dialog and retry after saving.
+- **Inherit** *(default)*: Checks account → **OpenAI Subscribe** source (Advanced settings → Proxy URL) → environment in order. New WebUI logins start with the source proxy.
+- **Custom proxy**: Overrides all three with a full HTTP/HTTPS URL (e.g. `http://127.0.0.1:7890`). Empty or invalid URLs block requests instead of connecting directly.
+- **Direct**: Ignores all proxy settings. Switch back to **Inherit** to restore them.
 
-- **Inherit** (default) checks the account, the OpenAI Subscribe source (Advanced settings → Proxy URL), then the environment. A new WebUI login starts with the source proxy.
-- **Custom proxy** overrides all three. Enter a full HTTP or HTTPS proxy URL such as `http://127.0.0.1:7890`. An empty or invalid URL blocks requests.
-- **Direct** ignores account, source and environment proxies. Switch back to Inherit to restore the previous settings.
+**Notes**:
 
-The mode applies only to requests from the plugin, including device login, token refresh, usage, models, chat (HTTP SSE and WebSocket), image generation and Codex version checks. Your browser uses its own network settings for the authorization page. In Docker, `127.0.0.1` refers to the container itself. Use a proxy address reachable from the container.
-
-An `unsupported_country_region_territory` error means your exit IP region or account is restricted by OpenAI.
+- Saving in **Providers** applies immediately to new requests while active requests and device-login sessions keep their original route. Saved URLs are never shown (leave blank to keep, enter a new URL to replace, and switching modes preserves the stored URL). If device login fails, open **Network proxy** directly from the dialog.
+- Applies only to plugin requests (device login, token refresh, usage/models, chat, image generation, and version checks); your browser uses its own network for the authorization page. In Docker, `127.0.0.1` refers to the container itself.
+- An `unsupported_country_region_territory` error means your exit IP region or account is restricted by OpenAI.
 
 ## Security and disclaimer
 

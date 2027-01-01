@@ -1,16 +1,16 @@
 # Provider controls and routing API
 
-Reference for the single-source config layout, WebUI API endpoints, enable/disable behavior, feature toggles (`native_web_search`, `image_enabled`), per-account `service_tier`, and automatic fallback routing in `astrbot_plugin_openai_oauth`.
+Reference for the single-source config layout, WebUI API endpoints, enable/disable behavior, feature toggles (`native_web_search`, `image_enabled`), shared proxy settings (`proxy`), per-account `service_tier`, and automatic fallback routing in `astrbot_plugin_openai_oauth`.
 
-All endpoints are mounted under `/astrbot_plugin_openai_oauth/` using AstrBot's authenticated, same-origin dashboard bridge (API-key sessions are rejected). They never accept or return raw OAuth credentials, and all responses set `Cache-Control: no-store`.
+All endpoints are mounted under `/astrbot_plugin_openai_oauth/` using AstrBot's authenticated, same-origin dashboard bridge (API-key sessions are rejected). They never accept or return raw OAuth credentials or saved proxy URLs, and all responses set `Cache-Control: no-store`.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /astrbot_plugin_openai_oauth/providers/list` | List accounts, routing bindings, and the current `native_web_search` and `image_enabled` settings. |
+| `POST /astrbot_plugin_openai_oauth/providers/list` | List accounts, routing bindings, `native_web_search`, `image_enabled`, and sanitized `proxy` state. |
 | `POST /astrbot_plugin_openai_oauth/providers/update` | Rename an account, toggle `enabled`, switch `routing_mode` (`fixed` / `auto`), or set `service_tier` (`standard` / `priority` / `ultrafast`). |
 | `POST /astrbot_plugin_openai_oauth/providers/delete` | Delete a device-code account (when not set as default or bound to any model). |
 | `POST /astrbot_plugin_openai_oauth/routing/update` | Set the default account or pin/unpin a model's account binding. |
-| `POST /astrbot_plugin_openai_oauth/settings/update` | Update one boolean setting, either `native_web_search` or `image_enabled`. |
+| `POST /astrbot_plugin_openai_oauth/settings/update` | Update one setting: `native_web_search`, `image_enabled`, or `proxy`. |
 | `POST /astrbot_plugin_openai_oauth/account/status` | Query sanitized account status for a source ID. |
 | `POST /astrbot_plugin_openai_oauth/account/usage` | Fetch live or cached quota windows for a source ID. |
 | `POST /astrbot_plugin_openai_oauth/device/start` | Start a new or reauthorization device-code login session. |
@@ -39,7 +39,7 @@ Plugin initialization or reload also reloads existing subscription model instanc
 
 The plugin guards `ProviderConfigService.upsert_provider_source` for `OpenAI Subscribe`:
 
-- Preserves `oauth_gateway`, `oauth_accounts`, `oauth_routing`, and empty `key` across full-snapshot Dashboard saves while accepting editable fields (e.g. `proxy`), serialized against account edits and in-flight token refreshes.
+- Preserves `oauth_gateway`, `oauth_accounts`, `oauth_routing`, and empty `key` across full-snapshot Dashboard saves while accepting editable source fields (e.g. the source-level `proxy`, used when plugin `proxy_mode` is `"inherit"`), serialized against account edits and in-flight token refreshes.
 - Rejects renaming `OpenAI Subscribe`, changing its adapter type, saving stale pre-migration tabs, or adding extra subscription sources. Migration repairs references to gateways renamed by earlier versions.
 - Replaces cleanly without stacking on reload and unhooks on unload; non-subscription sources pass through untouched.
 
@@ -56,7 +56,8 @@ The plugin guards `ProviderConfigService.upsert_provider_source` for `OpenAI Sub
   },
   "settings": {
     "native_web_search": false,
-    "image_enabled": false
+    "image_enabled": false,
+    "proxy": {"mode": "inherit", "configured": false}
   }
 }
 ```
@@ -67,10 +68,14 @@ The plugin guards `ProviderConfigService.upsert_provider_source` for `OpenAI Sub
 - Pin model: `{"model_id": "<model-id>", "account_id": "<account-id>"}`.
 - Follow default: `{"model_id": "<model-id>", "account_id": null}`.
 
-`POST settings/update`:
+`POST settings/update` (exactly one key per request):
 
-- Toggle native web search: `{"native_web_search": true}` (must be a JSON boolean; returns `{ "status": "success", "settings": { "native_web_search": true } }`).
-- Toggle GPT Image generation with `{"image_enabled": true}`. The endpoint saves the standard AstrBot plugin setting and returns `{ "status": "success", "settings": { "image_enabled": true } }`. This setting defaults to `false` and controls `codex_generate_image`, `codex_edit_image`, and `/draw`.
+- Toggle native web search: `{"native_web_search": true}` (boolean; returns `{ "status": "success", "settings": { "native_web_search": true } }`).
+- Toggle GPT Image generation: `{"image_enabled": true}` (boolean; persists to the AstrBot plugin config and controls `codex_generate_image`, `codex_edit_image`, and `/draw`).
+- Update shared proxy mode: `{"proxy": {"mode": "inherit" | "custom" | "direct", "url"?: "http://..."}}`.
+  - `url` is only allowed when `mode` is `"custom"`. Omitting `url` preserves the saved address; switching modes preserves it too.
+  - Invalid HTTP/HTTPS URLs return HTTP 400 `invalid_proxy`; empty or invalid addresses in `custom` mode do not fall back to direct connections.
+  - Responses never include the saved URL—only `{ "mode": "...", "configured": boolean }`. On save failure, in-memory config rolls back and returns HTTP 500 `save_failed`. On success, `coordinator.configure_proxy` applies the change immediately to new requests.
 
 Success returns HTTP 200. Invalid payloads return HTTP 400 without changing config. Error responses always use `{ "status": "error", "message": "<code>" }` (translated by `views/providers/strings.js`).
 
@@ -148,7 +153,7 @@ Candidate order is resolved at request start, and `enabled` + health are re-chec
 
 ### Transport, headers, and budgets
 
-Fallback keeps the same model and base body while resolving per-account `service_tier` (stored internally as `oauth_service_tier`) and isolating credentials, `chatgpt-account-id`, `proxy`, `originator`, `User-Agent`, and pooled HTTP transports (replaced when account or proxy changes so cookies never cross accounts).
+Fallback keeps the same model and base body while resolving per-account `service_tier` (stored internally as `oauth_service_tier`) and isolating credentials, `chatgpt-account-id`, `proxy`, `originator`, `User-Agent`, and pooled HTTP transports (replaced when account or proxy changes so cookies never cross accounts). When plugin-level `proxy_mode` is `"custom"` or `"direct"`, it overrides account and source proxies across all accounts.
 
 Preferred-account overrides do not leak across fallback candidates:
 
