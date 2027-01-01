@@ -190,7 +190,7 @@ export const strings = {
     proxyHint: "Enter an HTTP or HTTPS proxy URL.",
     proxySaved: "Address saved. Leave blank to keep it.",
     imageTitle: "GPT Image generation",
-    imageHint: "Generate images in chat or with /draw, or attach one image with instructions to edit it.",
+    imageHint: "Generate with /draw or edit an attached image in chat.",
   },
   zh: {
     // Stable error codes reported by the plugin's WebUI API.
@@ -249,7 +249,7 @@ export const strings = {
     speedPriority: "Fast",
     speedUltrafast: "Ultrafast",
     speedHelp:
-      "通过此账号发送的 Codex 对话请求首选此速度。模型不支持时自动降档（Ultrafast → Fast → 标准）；加速档位可能增加额度消耗。",
+      "对话首选此速度。模型不支持时自动降档（Ultrafast → Fast → 标准）。加速可能消耗更多额度。",
     saving: "正在保存…",
     saveFailed: (name, message) => `保存「${name}」失败：${message}`,
     saveUnknown: "保存结果未知，已刷新最新状态。",
@@ -372,13 +372,13 @@ export const strings = {
     proxyCustom: "自定义代理",
     proxyDirect: "强制直连",
     proxyLabel: "代理地址",
-    proxyInheritNote: "优先使用账号代理，其次是 OpenAI Subscribe 来源代理，最后使用环境代理。",
-    proxyDirectNote: "直接连接 OpenAI，忽略账号、来源和环境中的代理设置。",
-    proxyHelp: "保存后，所有账号的新请求都会使用此设置。",
+    proxyInheritNote: "依次检查账号、来源和环境代理，使用第一个已配置的代理。",
+    proxyDirectNote: "不使用代理，直接连接 OpenAI。",
+    proxyHelp: "适用于所有账号，保存后对新请求生效。",
     proxyHint: "填写完整的 HTTP 或 HTTPS 代理地址。",
     proxySaved: "已保存代理地址，留空沿用，输入新地址可替换。",
     imageTitle: "GPT Image 生图",
-    imageHint: "可在对话中生图、编辑同一条消息中附带的参考图，或用 /draw 生图。",
+    imageHint: "对话生图、编辑图片或使用 /draw。",
   },
   ru: {
     // Stable error codes reported by the plugin's WebUI API.
@@ -558,7 +558,7 @@ export const strings = {
     proxyHint: "Введите полный URL HTTP- или HTTPS-прокси.",
     proxySaved: "Адрес сохранён. Оставьте поле пустым, чтобы сохранить его.",
     imageTitle: "Генерация GPT Image",
-    imageHint: "Создавайте изображения в чате или командой /draw. Для редактирования отправьте одно изображение вместе с описанием изменений.",
+    imageHint: "Создавайте изображения через /draw или редактируйте их в чате.",
   },
   ja: {
     // Stable error codes reported by the plugin's WebUI API.
@@ -738,6 +738,6 @@ export const strings = {
     proxyHint: "HTTP または HTTPS の完全な URL を入力してください。",
     proxySaved: "アドレスは保存済みです。空欄のままにすると変更されません。",
     imageTitle: "GPT Image 画像生成",
-    imageHint: "チャットや /draw で画像を生成できます。編集するには、画像を1枚添付して変更内容と一緒に送信してください。",
+    imageHint: "チャットで画像を生成・編集できます。/draw にも対応。",
   },
 };

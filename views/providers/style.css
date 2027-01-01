@@ -14,7 +14,7 @@
   --hover-fill: rgb(0 0 0 / 4%);
   --text: var(--astrbot-color-text, #1b1c1d);
   --secondary: var(--astrbot-color-text-secondary, rgb(0 0 0 / 67%));
-  --muted: rgb(0 0 0 / 50%);
+  --muted: rgb(0 0 0 / 59%);
   --line-strong: var(--astrbot-color-border, #d0d0d0);
   --line: color-mix(in srgb, var(--line-strong) 60%, transparent);
   --primary: var(--astrbot-color-primary, #3c96ca);
@@ -36,8 +36,8 @@
   --radius: 8px;
   --hairline: 1px;
   --surface-ring: 0 0 0 1px var(--line);
-  --dialog-shadow: 0 0 0 1px var(--line), 0 11px 15px -7px rgb(0 0 0 / 20%),
-    0 24px 38px 3px rgb(0 0 0 / 14%), 0 9px 46px 8px rgb(0 0 0 / 12%);
+  --dialog-shadow: 0 0 0 1px var(--line), 0 4px 12px rgb(0 0 0 / 6%),
+    0 20px 56px rgb(0 0 0 / 16%);
   --snap: cubic-bezier(0.32, 0.72, 0, 1);
   --out: cubic-bezier(0.165, 0.84, 0.44, 1);
   --medium: 500;
@@ -221,12 +221,15 @@ summary:focus-visible {
   margin-bottom: 16px;
 }
 .heading-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
   flex: 1;
   min-width: 0;
 }
 .page-heading h1 {
-  font-size: 18px;
-  font-weight: var(--medium);
+  font-size: 19px;
+  font-weight: var(--bold);
   letter-spacing: -0.3px;
   line-height: 1.4;
 }
@@ -335,12 +338,19 @@ summary:focus-visible {
   flex-shrink: 0;
 }
 
+.view-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 12px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
 .footnote {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 16px;
-  padding: 0 4px;
+  padding: 6px 2px;
   font-size: 12px;
   color: var(--muted);
 }
@@ -400,28 +410,29 @@ dialog {
   max-height: calc(100vh - 40px);
   overflow: auto;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
+  border: none;
+  border-radius: 12px;
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--dialog-shadow);
 }
 dialog::backdrop {
-  background: rgb(33 33 33 / 46%);
+  background: rgb(18 24 33 / 34%);
 }
 .dialog-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 16px 16px 0 20px;
+  padding: 12px 12px 12px 20px;
+  box-shadow: inset 0 -1px var(--line);
 }
 .dialog-heading h2 {
   font-size: 16px;
   font-weight: var(--bold);
 }
 .dialog-body {
-  padding: 10px 20px 18px;
+  padding: 16px 20px 20px;
 }
 .dialog-intro {
   font-size: 13px;
@@ -455,6 +466,7 @@ dialog::backdrop {
 }
 .code-row {
   padding: 10px 10px 10px 16px;
+  flex-wrap: wrap;
   border-style: dashed;
   border-color: var(--line-strong);
   box-shadow: none;
@@ -484,15 +496,16 @@ dialog::backdrop {
   font-size: 13px;
   color: var(--secondary);
 }
+.code-row .device-code {
+  flex: 1 0 min(100%, 12ch);
+}
+.code-row button {
+  margin-left: auto;
+}
 @media (max-width: 520px) {
-  .code-row {
-    flex-wrap: wrap;
-  }
-  .code-row .device-code {
-    flex-basis: 100%;
-  }
-  .code-row button {
-    margin-left: auto;
+  .copy-row .device-code {
+    font-size: 20px;
+    letter-spacing: 2px;
   }
 }
 .link-row {
@@ -517,7 +530,11 @@ dialog::backdrop {
   outline-offset: 2px;
   border-radius: 3px;
 }
-.link-row .link-button {
+.link-button {
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+  font-weight: var(--medium);
   flex-shrink: 0;
   color: var(--primary-strong);
   font-size: 12.5px;
@@ -529,6 +546,13 @@ dialog::backdrop {
 .copy-status:empty {
   display: none;
 }
+.device-hint, .copy-status {
+  grid-area: 4 / 1;
+  align-self: center;
+}
+.device-panel:has(.copy-status:not(:empty)) .device-hint {
+  visibility: hidden;
+}
 
 /* One line for progress; a tonal box once the login settles. */
 .login-state {
@@ -538,6 +562,13 @@ dialog::backdrop {
   margin-top: 16px;
   font-size: 13px;
   color: var(--secondary);
+}
+#login-dialog:has(#start[aria-busy="true"]) .login-state {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 .login-state:has(#status:empty) {
   display: none;
@@ -829,19 +860,34 @@ dialog::backdrop {
 }
 .feature-settings {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  gap: 12px;
-  margin-top: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 16px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--surface-ring);
 }
 .setting-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 0 12px 16px;
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: var(--surface-ring);
+  padding: 14px 0 14px 16px;
+}
+.feature-icon {
+  width: 19px;
+  height: 19px;
+  flex: none;
+  color: var(--secondary);
+}
+.setting-card + .setting-card {
+  border-left: 1px solid var(--line);
+}
+@media (max-width: 680px) {
+  .feature-settings { grid-template-columns: 1fr; }
+  .setting-card + .setting-card {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
 }
 .setting-copy {
   display: grid;
@@ -904,35 +950,61 @@ dialog::backdrop {
   outline-offset: -4px;
 }
 .segmented {
-  display: inline-flex;
-  flex-wrap: wrap;
+  display: grid;
+  position: relative;
+  --choices: 3;
   gap: 2px;
-  max-width: 100%;
   padding: 2px;
   border-radius: var(--radius);
   background: var(--muted-surface);
+  grid-template-columns: repeat(var(--choices), minmax(0, 1fr));
+  width: 100%;
+}
+#settings-dialog .segmented {
+  --choices: 2;
+}
+.routing-hints {
+  display: grid;
+}
+.routing-hints > p {
+  grid-area: 1 / 1;
+}
+#settings-routing-spacer {
+  visibility: hidden;
+}
+.segmented::before {
+  content: "";
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: calc((100% - 2px) / var(--choices) - 2px);
+  background: var(--surface);
+  border-radius: 6px;
+  box-shadow: var(--surface-ring), 0 1px 2px rgb(0 0 0 / 6%);
+  transition: transform 180ms var(--snap);
+}
+.segmented:has(button:nth-child(2)[aria-pressed="true"])::before {
+  transform: translateX(calc(100% + 2px));
+}
+.segmented:has(button:nth-child(3)[aria-pressed="true"])::before {
+  transform: translateX(calc(200% + 4px));
 }
 .segmented button {
-  padding: 5px 12px;
+  position: relative;
+  padding: 8px 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: transparent;
   border: 0;
   border-radius: 6px;
-  background: transparent;
   color: var(--secondary);
   font-size: 12.5px;
   line-height: 1.4;
-  white-space: nowrap;
-  transition:
-    background 120ms var(--snap),
-    color 120ms var(--snap);
-}
-.segmented button:hover:not(:disabled) {
-  color: var(--text);
-}
-.segmented button[aria-pressed="true"] {
-  background: var(--surface);
-  color: var(--text);
   font-weight: var(--medium);
-  box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgb(0 0 0 / 6%);
+  transition: color 140ms var(--out);
+}
+.segmented button:hover,
+.segmented button[aria-pressed="true"] {
+  color: var(--primary-strong);
 }
 
 /* The gear sits between the row's main button and its switch. It stays
@@ -1066,7 +1138,7 @@ dialog::backdrop {
 /* ---------- Settings dialog ---------- */
 /* Header and actions stay put; only the body scrolls on short screens. */
 .settings-dialog {
-  max-height: min(680px, calc(100dvh - 32px));
+  max-height: min(720px, calc(100dvh - 32px));
 }
 .settings-dialog[open] {
   display: flex;
@@ -1107,13 +1179,10 @@ dialog::backdrop {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 20px 20px;
+  padding: 0 20px 16px;
 }
 .settings-body > .field {
-  margin-top: 16px;
-}
-.settings-body .segmented {
-  justify-self: start;
+  margin-top: 14px;
 }
 .field-label {
   font-size: 13px;
@@ -1134,9 +1203,9 @@ dialog::backdrop {
 }
 .settings-section {
   display: grid;
-  gap: 10px;
-  margin-top: 20px;
-  padding-top: 16px;
+  gap: 6px;
+  margin-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
 }
 .settings-section h3 {
@@ -1167,8 +1236,8 @@ dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 12px 20px;
-  margin-top: 20px;
-  padding-top: 20px;
+  margin-top: 14px;
+  padding-top: 14px;
   border-top: var(--hairline) solid var(--line);
 }
 .settings-default-copy {
@@ -1224,8 +1293,9 @@ dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--bad) 28%, transparent);
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--bad) 18%, transparent);
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--bad) 4%, transparent);
 }
@@ -1284,15 +1354,19 @@ dialog::backdrop {
     padding: 16px 16px 24px;
   }
   .page-heading {
-    flex-wrap: wrap;
-    row-gap: 6px;
+    gap: 6px;
   }
   .heading-copy {
-    flex-basis: 100%;
-    order: -1;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    min-height: 46px;
   }
   .updated {
-    flex: 1;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
     font-size: 11.5px;
   }
   .provider-main {
@@ -1349,7 +1423,7 @@ dialog::backdrop {
     padding-left: 16px;
   }
   .settings-body {
-    padding: 4px 16px 18px;
+    padding: 0 16px 16px;
   }
   .settings-dialog .actions {
     padding: 12px 16px;
@@ -1384,9 +1458,57 @@ dialog::backdrop {
   }
 }
 
-.proxy-setting {
-  grid-column: 1 / -1;
-  padding-right: 16px;
+/* A secondary action alongside the privacy note. */
+#proxy-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 9px;
+  min-height: 36px;
+  color: var(--secondary);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  font-size: 12.5px;
+  transition: background 140ms var(--out), color 140ms var(--out);
+}
+#proxy-open svg {
+  width: 15px;
+  height: 15px;
+  fill: var(--surface);
+}
+#proxy-open svg:last-child {
+  fill: none;
+  transition: transform 160ms var(--out);
+}
+#proxy-title {
+  font-weight: var(--medium);
+}
+#proxy-summary {
+  color: var(--muted);
+}
+#proxy-open:hover:not(:disabled), #proxy-open:focus-visible {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+#proxy-open:hover:not(:disabled) svg:last-child {
+  transform: translateX(2px);
+}
+@media (max-width: 540px) {
+  .view-footer {
+    flex-direction: column-reverse;
+    align-items: start;
+  }
+  #proxy-open {
+    min-height: 40px;
+    padding-left: 2px;
+  }
+  .footnote {
+    padding-top: 0;
+  }
+}
+#proxy-dialog, #login-dialog {
+  width: min(448px, calc(100% - 32px));
 }
 #login-proxy {
   margin-top: 8px;
@@ -1399,47 +1521,10 @@ body:has(#proxy-dialog[open]) #login-dialog[open] {
 body:has(#login-dialog[open]) #proxy-dialog::backdrop {
   background: transparent;
 }
-#proxy-dialog .segmented {
-  display: grid;
-  position: relative;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  width: 100%;
-}
-#proxy-dialog .segmented::before {
-  content: "";
-  position: absolute;
-  inset: 2px auto 2px 2px;
-  width: calc((100% - 8px) / 3);
-  background: var(--surface);
-  border-radius: 6px;
-  box-shadow: var(--surface-ring), 0 1px 2px rgb(0 0 0 / 6%);
-  transition: transform 180ms var(--snap);
-}
-#proxy-dialog .segmented:has(#proxy-custom[aria-pressed="true"])::before {
-  transform: translateX(calc(100% + 2px));
-}
-#proxy-dialog .segmented:has(#proxy-direct[aria-pressed="true"])::before {
-  transform: translateX(calc(200% + 4px));
-}
-#proxy-dialog .segmented button {
-  position: relative;
-  padding: 8px 3px;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  background: transparent;
-  box-shadow: none;
-  font-weight: var(--medium);
-  transition: color 140ms var(--out);
-}
-#proxy-dialog .segmented button:hover,
-#proxy-dialog .segmented button[aria-pressed="true"] {
-  color: var(--primary-strong);
-}
-
 /* All modes contribute to the same grid row, including wrapped translations. */
 .proxy-panels, .proxy-feedback {
   display: grid;
-  margin-top: 16px;
+  margin-top: 12px;
 }
 .proxy-panels > *, .proxy-feedback > * {
   grid-area: 1 / 1;
@@ -1486,12 +1571,12 @@ body:has(#login-dialog[open]) #proxy-dialog::backdrop {
 #proxy-error:not([hidden]) + #proxy-help {
   visibility: hidden;
 }
-#proxy-save[aria-busy="true"] {
+:is(#proxy-save, #start)[aria-busy="true"] {
   position: relative;
   color: transparent;
   opacity: 1;
 }
-#proxy-save[aria-busy="true"]::after {
+:is(#proxy-save, #start)[aria-busy="true"]::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1504,10 +1589,16 @@ body:has(#login-dialog[open]) #proxy-dialog::backdrop {
   animation: spin 800ms linear infinite;
 }
 @media (prefers-reduced-motion: no-preference) {
-  #proxy-dialog[open] {
-    animation: proxy-in 150ms var(--out);
+  dialog[open] {
+    animation: dialog-in 160ms var(--out);
   }
-  @keyframes proxy-in {
+  dialog[open]::backdrop {
+    animation: dim-in 150ms var(--out);
+  }
+  @keyframes dim-in {
+    from { opacity: 0; }
+  }
+  @keyframes dialog-in {
     from { opacity: 0; transform: scale(.985); }
   }
 }

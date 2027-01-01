@@ -183,7 +183,7 @@ Use device-code login—no Node.js or Codex CLI installation is required on the 
 
 ### Need a proxy?
 
-Open **Providers → Network proxy → Configure** or **Plugin settings → Proxy mode**. Both edit the same settings. Changes saved in Providers apply immediately to new requests. Active requests and device login sessions keep their original route. AstrBot’s global settings stay unchanged.
+Open **Providers → Network proxy** or **Plugin settings → Proxy mode**. Both edit the same settings. Changes saved in Providers apply immediately to new requests. Active requests and device login sessions keep their original route. AstrBot’s global settings stay unchanged.
 
 Providers hides the saved address. Leave the field blank to keep it, or enter a replacement. Changing modes preserves the address. If device login fails, open Network proxy from the login dialog and retry after saving.
 

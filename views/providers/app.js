@@ -195,7 +195,6 @@ function applyLocale(locale) {
     "proxy-help": t.proxyHelp,
     "proxy-inherit-note": t.proxyInheritNote,
     "proxy-direct-note": t.proxyDirectNote,
-    "proxy-open": t.proxyOpen,
     "login-proxy": t.proxyTitle,
     "proxy-cancel": t.cancelEdit,
     "image-title": t.imageTitle,
@@ -203,6 +202,7 @@ function applyLocale(locale) {
   }))
     byId(id).textContent = value;
   featureSwitches.forEach(renderFeature);
+  byId("proxy-open").setAttribute("title", t.proxyOpen + " · " + t.proxyTitle);
   byId("proxy-close").setAttribute("aria-label", t.close);
   renderProxy();
   closeButton.setAttribute("aria-label", t.close);
@@ -1170,6 +1170,8 @@ function renderSettings() {
   }
   byId("settings-routing-help").textContent =
     mode === "auto" ? t.routingAutoHelp : t.routingFixedHelp;
+  byId("settings-routing-spacer").textContent =
+    mode === "auto" ? t.routingFixedHelp : t.routingAutoHelp;
   settingsSpeedSelect.value = session.draft.service_tier;
   settingsSpeedSelect.disabled = busy;
   const dirty = Object.keys(settingsChanges(session)).length > 0;
@@ -1478,6 +1480,7 @@ function renderLogin() {
           : t.restart;
   startButton.hidden = !formPhases.includes(phase);
   startButton.disabled = phase === "requesting" || cancelling;
+  startButton.setAttribute("aria-busy", String(phase === "requesting"));
   doneButton.textContent = t.done;
   doneButton.hidden = phase !== "success";
   closeButton.disabled = phase === "requesting" || phase === "saving";
