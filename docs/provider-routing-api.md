@@ -39,7 +39,7 @@ Plugin initialization or reload also reloads existing subscription model instanc
 
 The plugin guards `ProviderConfigService.upsert_provider_source` for `OpenAI Subscribe`:
 
-- Preserves `oauth_gateway`, `oauth_accounts`, `oauth_routing`, and empty `key` across full-snapshot Dashboard saves while accepting editable fields (e.g. `proxy`), serialized against account edits and in-flight token refreshes.
+- Preserves `oauth_gateway`, `oauth_accounts`, `oauth_routing`, and empty `key` across full-snapshot Dashboard saves while accepting editable source fields (e.g. the source-level `proxy`, used when plugin `proxy_mode` is `"inherit"`), serialized against account edits and in-flight token refreshes.
 - Rejects renaming `OpenAI Subscribe`, changing its adapter type, saving stale pre-migration tabs, or adding extra subscription sources. Migration repairs references to gateways renamed by earlier versions.
 - Replaces cleanly without stacking on reload and unhooks on unload; non-subscription sources pass through untouched.
 
@@ -153,7 +153,7 @@ Candidate order is resolved at request start, and `enabled` + health are re-chec
 
 ### Transport, headers, and budgets
 
-Fallback keeps the same model and base body while resolving per-account `service_tier` (stored internally as `oauth_service_tier`) and isolating credentials, `chatgpt-account-id`, `proxy`, `originator`, `User-Agent`, and pooled HTTP transports (replaced when account or proxy changes so cookies never cross accounts).
+Fallback keeps the same model and base body while resolving per-account `service_tier` (stored internally as `oauth_service_tier`) and isolating credentials, `chatgpt-account-id`, `proxy`, `originator`, `User-Agent`, and pooled HTTP transports (replaced when account or proxy changes so cookies never cross accounts). When plugin-level `proxy_mode` is `"custom"` or `"direct"`, it overrides account and source proxies across all accounts.
 
 Preferred-account overrides do not leak across fallback candidates:
 

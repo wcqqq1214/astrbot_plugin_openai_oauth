@@ -37,10 +37,9 @@ Keep parsing bounded, validate complete fields, and discard state when the run
 ends. Return `True` to let scheduled display work run at a boundary. Avoid
 blocking I/O, logging arguments or executing the tool inside a callback.
 
-Observation requires unambiguous item IDs and the original tool object. A
-provider switch, replaced tool, missing deltas or an observer error may leave
-the preview incomplete. Always handle the actual tool call independently.
-AstrBot owns validation hooks, final permissions and execution.
+Observation requires unambiguous item IDs and the original tool object. Request-scoped dynamic tool sets and observers are preserved when the plugin adds scoped search or video tools. A provider switch, replaced tool, missing deltas or an observer error may leave the preview incomplete. Always handle the actual tool call independently. AstrBot owns validation hooks, final permissions and execution.
+
+Optionally pass `on_sources(call_id, urls)` when registering an observer to receive public URLs cited or consulted by hosted `web_search` for a single completed tool decision (excluding search queries and raw responses). When a source observer is active, the plugin requests `web_search_call.action.sources` and strips private inline citation handles (`\ue200cite\ue202...\ue201`) from plain streaming text deltas. Return `True` from `on_sources` if the view renders its own bibliography so the plain streaming footer is omitted for that decision; the completed response still carries the sources.
 
 The first nonempty fragment delivered to an active observer blocks automatic
 replay, even if that callback raises. Merely assembling a local function's

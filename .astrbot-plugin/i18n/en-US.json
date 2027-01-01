@@ -3,7 +3,7 @@
   "metadata": {
     "display_name": "OpenAI Subscription Login",
     "short_desc": "Use your ChatGPT subscription in AstrBot without an API key.",
-    "desc": "Sign in via local Codex or device code, manage multiple accounts, check quotas, and enable automatic fallback."
+    "desc": "Sign in via local Codex or device code with multi-account quotas, automatic fallback, GPT Image generation, and native web search."
   },
   "pages": {
     "providers": {

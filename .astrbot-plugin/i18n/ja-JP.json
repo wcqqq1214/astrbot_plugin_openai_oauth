@@ -3,7 +3,7 @@
   "metadata": {
     "display_name": "OpenAI サブスクリプションログイン",
     "short_desc": "API キーなしで ChatGPT サブスクリプションを使って AstrBot とチャット。",
-    "desc": "ローカル Codex やデバイスコードでのログイン、複数アカウント管理、利用枠の確認、自動切替に対応。"
+    "desc": "ローカル Codex やデバイスコードでのログイン、複数アカウント管理、利用枠確認、自動切替、GPT Image 生成、Web 検索に対応。"
   },
   "pages": {
     "providers": {

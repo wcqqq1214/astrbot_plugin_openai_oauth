@@ -3,7 +3,7 @@
   "metadata": {
     "display_name": "OpenAI 订阅登录",
     "short_desc": "用 ChatGPT 订阅在 AstrBot 聊天，无需 API Key。",
-    "desc": "支持本地 Codex 与设备码登录，可管理多账号、查看额度及自动回退。"
+    "desc": "支持本地 Codex 与设备码登录，提供多账号额度管理、自动回退、GPT Image 生图与原生联网搜索。"
   },
   "pages": {
     "providers": {
