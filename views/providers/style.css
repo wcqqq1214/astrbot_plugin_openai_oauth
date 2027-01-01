@@ -1526,47 +1526,65 @@ body:has(#login-dialog[open]) #proxy-dialog::backdrop {
   display: grid;
   margin-top: 12px;
 }
+.proxy-panels {
+  align-items: start;
+}
 .proxy-panels > *, .proxy-feedback > * {
   grid-area: 1 / 1;
   min-width: 0;
   margin: 0;
 }
 .proxy-panels > * {
-  transition: opacity 140ms var(--out), visibility 140ms;
+  transition:
+    opacity 150ms var(--out),
+    transform 150ms var(--out),
+    visibility 150ms;
 }
 .proxy-panels > [aria-hidden="true"] {
   visibility: hidden;
   opacity: 0;
+  transform: translateY(3px);
   pointer-events: none;
   transition-duration: 80ms;
 }
 .proxy-note {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
   background: var(--surface-low);
   box-shadow: inset 0 0 0 1px var(--line);
   border-radius: var(--radius);
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.5;
   color: var(--secondary);
 }
 .proxy-note svg {
-  width: 20px;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
   flex: none;
   color: var(--primary-strong);
   fill: var(--surface-low);
 }
+#proxy-url {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
 .proxy-feedback {
-  min-height: 2lh;
+  min-height: 1.5lh;
   font-size: 12.5px;
   line-height: 1.45;
   align-items: center;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 #proxy-error {
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--bad-soft);
   color: var(--bad-text);
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 #proxy-error:not([hidden]) + #proxy-help {
   visibility: hidden;
@@ -1599,6 +1617,6 @@ body:has(#login-dialog[open]) #proxy-dialog::backdrop {
     from { opacity: 0; }
   }
   @keyframes dialog-in {
-    from { opacity: 0; transform: scale(.985); }
+    from { opacity: 0; transform: translateY(4px) scale(.985); }
   }
 }
