@@ -8,13 +8,13 @@
   "pages": {
     "providers": {
       "title": "Providers",
-      "description": "Manage ChatGPT accounts, routing settings, and subscription quotas."
+      "description": "Manage ChatGPT accounts, routing, and subscription quotas."
     }
   },
   "config": {
     "codex_auth_path": {
-      "description": "Codex auth.json path (optional)",
-      "hint": "Defaults to $CODEX_HOME/auth.json or ~/.codex/auth.json. In Docker, mount the directory with write access. Reload the plugin after changes."
+      "description": "Codex auth.json path",
+      "hint": "Defaults to $CODEX_HOME/auth.json or ~/.codex/auth.json; mount writable in Docker. Reload after changes."
     },
     "proxy_mode": {
       "description": "Proxy mode",
@@ -23,24 +23,24 @@
         "Custom proxy",
         "Direct"
       ],
-      "hint": "Inherit checks the account, OpenAI Subscribe source, then the environment. Custom and Direct override all three for this plugin only. Reload after changes."
+      "hint": "Plugin only. Inherit checks account → source → environment. Reload after changes."
     },
     "proxy": {
       "description": "Proxy URL",
-      "hint": "Enter a full HTTP or HTTPS proxy URL, e.g. http://127.0.0.1:7890. In Docker, 127.0.0.1 refers to the container. Empty or invalid URLs block requests."
+      "hint": "Full HTTP/HTTPS URL, e.g. http://127.0.0.1:7890. Empty or invalid URLs block requests."
     },
     "upstream_transport": {
-      "description": "Codex upstream transport",
+      "description": "Upstream transport",
       "labels": [
         "HTTP SSE",
-        "Auto (prefer WebSocket)",
+        "Auto (prefer WS)",
         "WebSocket only"
       ],
-      "hint": "Auto falls back to HTTP SSE if the handshake is unavailable or the request is too large before sending. WebSocket only is useful for checking network support. WebSocket heartbeats do not extend the message read timeout, and disconnects after sending are not blindly replayed."
+      "hint": "Auto falls back to HTTP SSE on handshake failure or oversized requests. Heartbeats do not reset read timeouts; post-send drops are not blindly replayed."
     },
     "websocket_incremental": {
-      "description": "WebSocket incremental context (experimental)",
-      "hint": "Uses previous_response_id only when the full history matches item by item on the same connection. Reduces upload size without guaranteeing fewer tokens."
+      "description": "WebSocket incremental context (exp.)",
+      "hint": "Sends only new input when history matches on the same connection. Cuts uploads, not guaranteed to cut tokens."
     },
     "chat_language": {
       "description": "Chat reply language",
@@ -51,15 +51,15 @@
         "Русский",
         "日本語"
       ],
-      "hint": "Language for command replies and chat errors. The plugin page follows the dashboard language. Reload the plugin after changes."
+      "hint": "Language for commands and chat errors; the page follows the dashboard. Reload after changes."
     },
     "image_enabled": {
       "description": "GPT Image generation",
-      "hint": "Generate images in chat or with /draw, or attach one image with instructions to edit it."
+      "hint": "Enable in-chat image generation, editing, and /draw."
     },
     "image_account": {
-      "description": "Image account ID (optional)",
-      "hint": "Leave blank to use the current chat account. Set an account ID to restrict image generation to turns handled by that account."
+      "description": "Image account ID",
+      "hint": "Blank follows the active chat account; otherwise restricts generation to that account."
     }
   }
 }

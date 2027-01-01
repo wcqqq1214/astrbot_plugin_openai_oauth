@@ -8,39 +8,39 @@
   "pages": {
     "providers": {
       "title": "プロバイダー",
-      "description": "ChatGPT アカウント、ルーティング設定、サブスクリプション利用枠を管理します。"
+      "description": "ChatGPT アカウント、ルーティング、利用枠を管理します。"
     }
   },
   "config": {
     "codex_auth_path": {
-      "description": "Codex auth.json のパス（任意）",
-      "hint": "空欄時は $CODEX_HOME/auth.json または ~/.codex/auth.json を読み込みます。Docker ではディレクトリ全体を書き込み可能でマウントしてください。変更後はプラグインを再読み込みしてください。"
+      "description": "Codex auth.json のパス",
+      "hint": "空欄時は $CODEX_HOME/auth.json または ~/.codex/auth.json を参照。Docker は書き込み可でマウント。変更後に再読み込み。"
     },
     "proxy_mode": {
       "description": "プロキシモード",
       "labels": [
-        "既存の設定を継承",
+        "既存設定を継承",
         "カスタムプロキシ",
         "直接接続"
       ],
-      "hint": "継承時はアカウント、OpenAI Subscribe、環境設定の順で参照します。他のモードはこのプラグインのみで優先されます。変更後に再読み込みしてください。"
+      "hint": "本プラグインのみ有効。継承時はアカウント → ソース → 環境設定の順。変更後に再読み込み。"
     },
     "proxy": {
       "description": "プロキシ URL",
-      "hint": "HTTP または HTTPS の完全な URL（例 http://127.0.0.1:7890）を入力してください。Docker では 127.0.0.1 はコンテナ自身です。空欄や無効な URL の場合、リクエストを送信しません。"
+      "hint": "HTTP/HTTPS の完全な URL（例 http://127.0.0.1:7890）。空欄・無効時は直接接続しません。"
     },
     "upstream_transport": {
-      "description": "Codex アップストリーム通信方式",
+      "description": "アップストリーム通信方式",
       "labels": [
         "HTTP SSE",
-        "自動（WebSocket 優先）",
+        "自動（WS 優先）",
         "WebSocket のみ"
       ],
-      "hint": "自動モードではハンドシェイク不可または送信前のサイズ超過時に HTTP SSE へフォールバックします。WebSocket のみはネットワーク対応の確認に適しています。ハートビートはメッセージ待機タイムアウトを延長せず、送信後の切断は自動再送しません。"
+      "hint": "自動はハンドシェイク失敗やサイズ超過時に HTTP SSE へ切替。ハートビートは待機タイムアウトを延長せず、送信後の切断は自動再送しません。"
     },
     "websocket_incremental": {
-      "description": "WebSocket 差分コンテキスト（試験的）",
-      "hint": "同一接続上で完全な履歴が項目ごとに一致する場合のみ previous_response_id を使用します。送信量は減りますが、トークン削減は保証しません。"
+      "description": "WebSocket 差分コンテキスト（試験）",
+      "hint": "同一接続で履歴が一致する場合のみ差分を送信。送信量は減りますが、トークン削減は非保証。"
     },
     "chat_language": {
       "description": "チャットの返信言語",
@@ -51,15 +51,15 @@
         "Русский",
         "日本語"
       ],
-      "hint": "コマンド返信やエラー通知の言語です。プラグインページは管理画面の言語に従います。変更後はプラグインを再読み込みしてください。"
+      "hint": "コマンド返信とエラーの言語。ページは管理画面に従います。変更後に再読み込み。"
     },
     "image_enabled": {
       "description": "GPT Image 画像生成",
-      "hint": "チャットや /draw で画像を生成できます。編集するには、画像を1枚添付して変更内容と一緒に送信してください。"
+      "hint": "チャットでの画像生成・編集および /draw を有効化。"
     },
     "image_account": {
-      "description": "画像生成アカウント ID（任意）",
-      "hint": "空欄時は会話で使用中のアカウントに従います。指定すると、そのアカウントが応答した会話でのみ画像生成を許可します。"
+      "description": "画像生成アカウント ID",
+      "hint": "空欄は現在の会話アカウント。指定時はそのアカウントでのみ生成を許可。"
     }
   }
 }

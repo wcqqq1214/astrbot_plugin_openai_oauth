@@ -1,9 +1,9 @@
 {
   "codex_auth_path": {
-    "description": "Codex auth.json 路径（可选）",
+    "description": "Codex auth.json 路径",
     "type": "string",
     "default": "",
-    "hint": "留空默认读取 $CODEX_HOME/auth.json 或 ~/.codex/auth.json。Docker 环境需挂载整个目录并赋予写权限。修改后需重载插件。"
+    "hint": "留空读取 $CODEX_HOME/auth.json 或 ~/.codex/auth.json；Docker 请可写挂载目录。修改后重载插件。"
   },
   "proxy_mode": {
     "description": "代理模式",
@@ -11,28 +11,28 @@
     "default": "inherit",
     "options": ["inherit", "custom", "direct"],
     "labels": ["跟随现有配置", "自定义代理", "强制直连"],
-    "hint": "跟随现有配置时依次使用账号、OpenAI Subscribe 来源和环境代理。自定义代理或强制直连会覆盖以上设置，仅影响本插件。修改后重载插件。"
+    "hint": "仅影响本插件。跟随模式按账号 → 来源 → 环境顺序查找；修改后重载插件。"
   },
   "proxy": {
     "description": "代理地址",
     "type": "string",
     "default": "",
     "condition": {"proxy_mode": "custom"},
-    "hint": "填写完整 HTTP 或 HTTPS 代理地址，例如 http://127.0.0.1:7890。Docker 中 127.0.0.1 指向容器本身。留空或格式错误时不会回退直连。"
+    "hint": "完整 HTTP/HTTPS 地址，如 http://127.0.0.1:7890。留空或无效时不会直连。"
   },
   "upstream_transport": {
-    "description": "Codex 上游传输协议",
+    "description": "上游传输协议",
     "type": "string",
     "default": "http_sse",
     "options": ["http_sse", "auto", "websocket"],
-    "labels": ["HTTP SSE", "自动（优先 WebSocket）", "仅 WebSocket"],
-    "hint": "自动模式在握手不可用或发送前发现请求过大时回退 HTTP SSE。仅 WebSocket 模式适合验证网络支持。WebSocket 心跳不重置应用消息等待时限。发送后断线不会盲目重放。"
+    "labels": ["HTTP SSE", "自动（WS 优先）", "仅 WebSocket"],
+    "hint": "自动模式在握手失败或超限时回退 HTTP SSE。WS 心跳不重置读取超时，发送后断线不会盲目重放。"
   },
   "websocket_incremental": {
-    "description": "WebSocket 增量上下文（实验性）",
+    "description": "WebSocket 增量上下文（实验）",
     "type": "bool",
     "default": false,
-    "hint": "仅同一连接上能逐项核对完整历史时使用 previous_response_id。减少上传量，不保证减少 token。"
+    "hint": "仅在同一连接历史完全一致时传新增内容；可省上传，不保证省 token。"
   },
   "chat_language": {
     "description": "聊天回复语言",
@@ -52,18 +52,18 @@
       "Русский",
       "日本語"
     ],
-    "hint": "命令回复与错误提示的语言。插件页面语言跟随管理面板。修改后需重载插件。"
+    "hint": "命令回复与错误提示语言；页面语言跟随面板。修改后重载插件。"
   },
   "image_enabled": {
     "description": "GPT Image 生图",
     "type": "bool",
     "default": false,
-    "hint": "可在对话中生图、编辑同一条消息中附带的参考图，或用 /draw 生图。"
+    "hint": "支持对话生图、改图及 /draw 命令。"
   },
   "image_account": {
-    "description": "指定生图账号 ID（可选）",
+    "description": "生图账号 ID",
     "type": "string",
     "default": "",
-    "hint": "留空时跟随当前对话使用的账号；填写后仅在该账号回复的对话中允许生图。"
+    "hint": "留空跟随当前对话账号；填写后仅限该账号生图。"
   }
 }
