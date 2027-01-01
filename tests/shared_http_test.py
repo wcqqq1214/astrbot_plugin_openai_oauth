@@ -472,6 +472,14 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNot(changed, original)
             self.assertNotIn("cookie", h)
 
+    async def test_direct_mode_ignores_invalid_environment_at_provider_startup(self):
+        self.coordinator.configure_proxy("direct", "")
+        with patch.dict(
+            os.environ, {"HTTPS_PROXY": "bad://proxy", "https_proxy": "bad://proxy"}
+        ):
+            provider = self.make("direct")
+            await self.send(provider)
+
     async def test_environment_and_explicit_proxy_choices_are_independent(self):
         observed = []
 
@@ -513,7 +521,28 @@ class SharedHTTPTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual((await a.get(self.base + "/probe")).text, "proxy")
         self.assertTrue(self.clients[-1].is_closed)
+        self.coordinator.configure_proxy("direct", "")
+        with patch.dict(
+            os.environ,
+            {"HTTP_PROXY": proxy, "http_proxy": proxy, "NO_PROXY": "", "no_proxy": ""},
+        ):
+            await self.send(self.b)
+            async with adapter.oauth.create_proxy_client(
+                "test", self.coordinator.effective_proxy()
+            ) as client:
+                self.assertEqual(
+                    (await client.get(self.base + "/models")).status_code, 200
+                )
         self.assertEqual(len(observed), 2)
+        self.conf["provider_sources"][0]["proxy"] = "http://127.0.0.1:1"
+        self.coordinator.configure_proxy("custom", proxy)
+        async with self.a.source_transport(self.coordinator.read_snapshot("one")) as (
+            custom,
+            _,
+        ):
+            self.assertEqual((await custom.get(self.base + "/models")).text, "proxy")
+        self.assertEqual(len(observed), 3)
+        self.coordinator.configure_proxy("inherit", "")
         self.conf["provider_sources"][0]["proxy"] = ""
         _, h = await self.send(self.a)
         self.assertNotIn("proxy-authorization", h)

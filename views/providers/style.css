@@ -1383,3 +1383,131 @@ dialog::backdrop {
     letter-spacing: 3px;
   }
 }
+
+.proxy-setting {
+  grid-column: 1 / -1;
+  padding-right: 16px;
+}
+#login-proxy {
+  margin-top: 8px;
+}
+
+/* Let the login dialog keep its backdrop and focus history while editing. */
+body:has(#proxy-dialog[open]) #login-dialog[open] {
+  opacity: 0;
+}
+body:has(#login-dialog[open]) #proxy-dialog::backdrop {
+  background: transparent;
+}
+#proxy-dialog .segmented {
+  display: grid;
+  position: relative;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+#proxy-dialog .segmented::before {
+  content: "";
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: calc((100% - 8px) / 3);
+  background: var(--surface);
+  border-radius: 6px;
+  box-shadow: var(--surface-ring), 0 1px 2px rgb(0 0 0 / 6%);
+  transition: transform 180ms var(--snap);
+}
+#proxy-dialog .segmented:has(#proxy-custom[aria-pressed="true"])::before {
+  transform: translateX(calc(100% + 2px));
+}
+#proxy-dialog .segmented:has(#proxy-direct[aria-pressed="true"])::before {
+  transform: translateX(calc(200% + 4px));
+}
+#proxy-dialog .segmented button {
+  position: relative;
+  padding: 8px 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: transparent;
+  box-shadow: none;
+  font-weight: var(--medium);
+  transition: color 140ms var(--out);
+}
+#proxy-dialog .segmented button:hover,
+#proxy-dialog .segmented button[aria-pressed="true"] {
+  color: var(--primary-strong);
+}
+
+/* All modes contribute to the same grid row, including wrapped translations. */
+.proxy-panels, .proxy-feedback {
+  display: grid;
+  margin-top: 16px;
+}
+.proxy-panels > *, .proxy-feedback > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+  margin: 0;
+}
+.proxy-panels > * {
+  transition: opacity 140ms var(--out), visibility 140ms;
+}
+.proxy-panels > [aria-hidden="true"] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: 80ms;
+}
+.proxy-note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--surface-low);
+  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: var(--radius);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--secondary);
+}
+.proxy-note svg {
+  width: 20px;
+  flex: none;
+  color: var(--primary-strong);
+  fill: var(--surface-low);
+}
+.proxy-feedback {
+  min-height: 2lh;
+  font-size: 12.5px;
+  line-height: 1.45;
+  align-items: center;
+  margin-top: 8px;
+}
+#proxy-error {
+  color: var(--bad-text);
+}
+#proxy-error:not([hidden]) + #proxy-help {
+  visibility: hidden;
+}
+#proxy-save[aria-busy="true"] {
+  position: relative;
+  color: transparent;
+  opacity: 1;
+}
+#proxy-save[aria-busy="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--on-primary);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 800ms linear infinite;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #proxy-dialog[open] {
+    animation: proxy-in 150ms var(--out);
+  }
+  @keyframes proxy-in {
+    from { opacity: 0; transform: scale(.985); }
+  }
+}

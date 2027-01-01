@@ -33,6 +33,7 @@ from httpx import HTTPStatusError
 from openai import APIConnectionError, APIError
 
 from .credential_store import (
+    DIRECT_PROXY,
     CredentialError,
     CredentialRefreshError,
     ReauthenticationRequiredError,
@@ -104,6 +105,12 @@ def _tls_context() -> ssl.SSLContext:
     return build_ssl_context_with_certifi()
 
 
+def http_proxy_options(proxy: str | None) -> dict[str, Any]:
+    if proxy == DIRECT_PROXY:
+        return {"trust_env": False}
+    return {"proxy": proxy} if proxy else {}
+
+
 def create_proxy_client(
     provider_label: str,
     proxy: str | None = None,
@@ -120,8 +127,7 @@ def create_proxy_client(
         "http2": False,
         "headers": headers,
     }
-    if proxy:
-        kwargs["proxy"] = proxy
+    kwargs.update(http_proxy_options(proxy))
     return httpx_module.AsyncClient(**kwargs)
 
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### 新增与修复
+
+- Providers 新增网络代理设置，与插件配置同步。保存后新请求立即生效，设备码登录失败时可直接打开设置。
+- 插件可选择跟随现有代理配置、自定义 HTTP/HTTPS 代理或强制直连。默认保留原有配置，不影响其他插件。
+- WebUI 新增账号时，获取设备码、轮询授权和交换令牌均使用选定的代理设置，默认继承 OpenAI Subscribe 来源代理。
+
+### Added and fixed
+
+- Added a Network proxy dialog in Providers shared with plugin settings. Changes apply to new requests immediately. Device login failures link to the dialog.
+- Added plugin-specific proxy modes for inherited settings (default), a custom HTTP/HTTPS proxy and direct connections. Existing settings remain intact.
+- New WebUI accounts now use the selected route for device codes, polling and token exchange, inheriting the OpenAI Subscribe source proxy by default.
+
 ## [v2.12.13] - 2026-12-30
 
 ### 修复

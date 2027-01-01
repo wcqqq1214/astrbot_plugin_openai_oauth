@@ -139,6 +139,47 @@ class ImageSettingsTests(unittest.IsolatedAsyncioTestCase):
         finally:
             plugin.image_generation.tool_invocation.reset(token)
 
+    async def test_proxy_override_survives_dashboard_reload(self):
+        form = dict(self.display.get_plugin_config(NAME)["config"])
+        self.assertEqual(form["proxy_mode"], "inherit")
+        for mode, expected in (
+            ("custom", "http://proxy:7890"),
+            ("direct", "direct://"),
+            ("inherit", ""),
+        ):
+            form.update(proxy_mode=mode, proxy="http://proxy:7890")
+            await self.standard.save_plugin_configs(form, NAME)
+            self.assertEqual(
+                plugin.runtime.get_coordinator().effective_proxy(), expected
+            )
+
+    async def test_proxy_view_shares_config_and_applies_only_saved_changes(self):
+        route = "settings/update"
+        proxy = "http://name:secret@proxy:7890"
+        coordinator = plugin.runtime.get_coordinator()
+        result = await self.post(route, {"proxy": {"mode": "custom", "url": proxy}})
+        self.assertEqual(
+            result["settings"]["proxy"], {"mode": "custom", "configured": True}
+        )
+        self.assertEqual(coordinator.effective_proxy(), proxy)
+        self.assertEqual(self.display.get_plugin_config(NAME)["config"]["proxy"], proxy)
+        self.assertNotIn("secret", str(await self.post("providers/list")))
+        with patch.object(AstrBotConfig, "_write_config_snapshot", side_effect=OSError):
+            result = await self.post(route, {"proxy": {"mode": "direct"}})
+        self.assertEqual(result["message"], "save_failed")
+        self.assertEqual(coordinator.effective_proxy(), proxy)
+        self.assertEqual(self.metadata.config["proxy_mode"], "custom")
+        await self.post(route, {"proxy": {"mode": "direct"}})
+        self.assertEqual(coordinator.effective_proxy(), "direct://")
+        await self.post(route, {"proxy": {"mode": "custom"}})
+        self.assertEqual(coordinator.effective_proxy(), proxy)
+        form = dict(self.display.get_plugin_config(NAME)["config"])
+        form["proxy_mode"] = "inherit"
+        await self.standard.save_plugin_configs(form, NAME)
+        self.assertEqual(
+            (await self.post("providers/list"))["settings"]["proxy"]["mode"], "inherit"
+        )
+
     async def test_shared_setting_survives_reload_and_controls_both_image_entries(self):
         await self.assert_entries(False)
         form = dict(self.display.get_plugin_config(NAME)["config"])

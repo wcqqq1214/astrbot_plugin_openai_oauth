@@ -18,6 +18,7 @@ import aiohttp
 
 from .codex_stream import StreamInterrupted, has_hosted_output
 from .continuation import Continuation, digest
+from .credential_store import DIRECT_PROXY
 from .oauth import CODEX_BASE
 from .provider_routing import RequestBudget
 
@@ -135,6 +136,8 @@ def _host_matches_no_proxy(host: str, scheme: str, port: int, no_proxy: str) -> 
 
 def resolve_proxy(explicit: str = "") -> str:
     """Resolve the WebSocket proxy using HTTPX-compatible HTTPS/NO_PROXY rules."""
+    if explicit == DIRECT_PROXY:
+        return ""
     if explicit:
         return _normalize_proxy_url(explicit)
     parsed = urlsplit(_URL)

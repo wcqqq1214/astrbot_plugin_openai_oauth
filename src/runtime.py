@@ -228,6 +228,9 @@ def configure(context: Context, config: AstrBotConfig) -> None:
         coordinator = _resolve_coordinator()
         if coordinator.http_transports.closed:
             coordinator.http_transports = TransportPool()
+        coordinator.configure_proxy(
+            config.get("proxy_mode", "inherit"), config.get("proxy", "")
+        )
         coordinator.check_write = ensure_compatible
         fields.update(definitions)
         _remove_source_guard = source_editor.install(

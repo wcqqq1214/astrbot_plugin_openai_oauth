@@ -398,6 +398,61 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             await self.registry.save_login("new", "Work", self.creds, creating=True)
         self.assertEqual(self.conf, before)
 
+    async def test_new_login_uses_server_proxy_for_the_whole_challenge(self):
+        await self.registry.migrate()
+        gateway = self.registry.gateway()
+        gateway["proxy"] = "http://gateway:8080"
+        account = self.registry.owned()[1]
+        before = deepcopy(self.conf)
+        for mode, expected in (
+            ("inherit", gateway["proxy"]),
+            ("custom", "http://custom:7890"),
+            ("direct", store.DIRECT_PROXY),
+            ("inherit", gateway["proxy"]),
+        ):
+            self.coordinator.configure_proxy(mode, " http://custom:7890 ")
+            self.assertEqual(
+                self.coordinator.source_settings(account["id"])["proxy"],
+                account["proxy"] if mode == "inherit" else expected,
+            )
+            with (
+                self.subTest(mode=mode),
+                patch.object(
+                    oauth, "request_device_user_code", return_value=("d", "code", 1)
+                ) as start,
+                patch.object(
+                    oauth,
+                    "poll_device_authorization",
+                    return_value=("auth", "verifier"),
+                ) as poll,
+                patch.object(
+                    oauth, "exchange_authorization_code", return_value=self.creds
+                ) as exchange,
+                patch.object(oauth, "build_credentials", return_value=self.creds),
+                patch.object(login, "_persist_login_credentials", new=AsyncMock()),
+                request_context({"proxy": "http://browser:8080"}),
+            ):
+                result = payload(await web_api._handle_device_start())
+                session = login._login_sessions[result["session_id"]]
+                await session.task
+                start.assert_awaited_once_with(expected)
+                poll.assert_awaited_once_with("d", "code", 1, expected)
+                exchange.assert_awaited_once_with("auth", "verifier", expected)
+                login.discard_all_sessions()
+        self.assertEqual(before, self.conf)
+
+    async def test_bad_custom_proxy_blocks_new_login(self):
+        await self.registry.migrate()
+        for invalid in ("", "proxy:7890", "http://broken:99999", "http://secret@/"):
+            self.coordinator.configure_proxy("custom", invalid)
+            with (
+                patch.object(oauth, "request_device_user_code") as start,
+                request_context({}),
+            ):
+                result = payload(await web_api._handle_device_start())
+                self.assertEqual(result["message"], "invalid_proxy")
+                start.assert_not_called()
+
     async def test_web_login_new_provider_and_reauthorization_are_scoped(self):
         await self.registry.migrate()
         before = deepcopy(self.conf["provider_sources"])

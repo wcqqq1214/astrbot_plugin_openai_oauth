@@ -69,7 +69,7 @@ async def _handle_device_start() -> Any:
         if creating:
             # Without a name, the account is named after its email once saved.
             name = coordinator.providers.name(body["name"]) if "name" in body else ""
-            proxy = ""
+            proxy = coordinator.effective_proxy()
         else:
             if not isinstance(source_id, str) or not source_id:
                 raise CredentialSourceError(
@@ -217,11 +217,20 @@ async def _requested_source_id() -> str:
     return source_id
 
 
+def _proxy_view(config: dict) -> dict:
+    # Never send the saved URL or its credentials to the Plugin View.
+    return {
+        "mode": config.get("proxy_mode", "inherit"),
+        "configured": bool(config.get("proxy")),
+    }
+
+
 async def _handle_providers_list() -> Any:
     if message := _login_request_error():
         return _login_error_response(message, 403)
     try:
         coordinator = runtime.get_coordinator()
+        config = runtime.get_plugin_config()
         providers = [
             coordinator.account_view(s["id"]) for s in coordinator.providers.owned()
         ]
@@ -231,9 +240,8 @@ async def _handle_providers_list() -> Any:
                 "routing": coordinator.providers.routing_view(),
                 "settings": {
                     "native_web_search": coordinator.providers.native_web_search(),
-                    "image_enabled": bool(
-                        runtime.get_plugin_config().get("image_enabled", False)
-                    ),
+                    "image_enabled": bool(config.get("image_enabled", False)),
+                    "proxy": _proxy_view(config),
                 },
             },
             headers=_NO_STORE_HEADERS,
@@ -280,29 +288,46 @@ async def _handle_settings_update() -> Any:
         body = await request.json(default={})
         if not isinstance(body, dict) or len(body) != 1:
             return _login_error_response("invalid_request", 400)
-        key, enabled = next(iter(body.items()))
-        if key not in {"native_web_search", "image_enabled"} or not isinstance(
-            enabled, bool
-        ):
-            return _login_error_response("invalid_request", 400)
-        if key == "image_enabled":
+        key, value = next(iter(body.items()))
+        if key == "native_web_search" and isinstance(value, bool):
+            registry = runtime.get_coordinator().providers
+            value = await registry.update_native_web_search(value)
+        else:
             config = runtime.get_plugin_config()
-            had_value = key in config
-            previous = config.get(key)
+            if key == "proxy" and isinstance(value, dict):
+                mode = value.get("mode")
+                address = value.get("url", config.get("proxy", ""))
+                if (
+                    mode not in ("inherit", "custom", "direct")
+                    or not isinstance(address, str)
+                    or set(value) - {"mode", "url"}
+                    or ("url" in value and mode != "custom")
+                ):
+                    return _login_error_response("invalid_request", 400)
+                coordinator = runtime.get_coordinator()
+                if coordinator.proxy_override(mode, address) is None:
+                    return _login_error_response("invalid_proxy", 400)
+                changes = {"proxy_mode": mode}
+                if "url" in value:
+                    changes["proxy"] = address.strip()
+            elif key == "image_enabled" and isinstance(value, bool):
+                changes = {key: value}
+            else:
+                return _login_error_response("invalid_request", 400)
+            previous = {k: config[k] for k in changes if k in config}
             try:
-                config.save_config({key: enabled})
+                config.save_config(changes)
             except (OSError, TypeError, ValueError):
                 # AstrBot updates its in-memory config before writing the file.
-                if had_value:
-                    config[key] = previous
-                else:
-                    config.pop(key, None)
+                for field in changes:
+                    config.pop(field, None)
+                config.update(previous)
                 return _login_error_response("save_failed", 500)
-        else:
-            registry = runtime.get_coordinator().providers
-            enabled = await registry.update_native_web_search(enabled)
+            if key == "proxy":
+                coordinator.configure_proxy(mode, address)
+                value = _proxy_view(config)
         return json_response(
-            {"status": "success", "settings": {key: enabled}},
+            {"status": "success", "settings": {key: value}},
             headers=_NO_STORE_HEADERS,
         )
     except CredentialError as exc:

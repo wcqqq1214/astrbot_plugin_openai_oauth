@@ -146,6 +146,13 @@ const editableFields = ["name", "enabled", "routing_mode", "service_tier"];
 // the values the draft started from: only fields the user changed are sent,
 // and refreshes never rewrite what they typed.
 let settings = null;
+const proxyDialog = byId("proxy-dialog");
+const proxyUrl = byId("proxy-url");
+const proxyModes = { inherit: "proxyInherit", custom: "proxyCustom", direct: "proxyDirect" };
+let savedProxy = null;
+let proxyMode = "inherit";
+let proxyBusy = false;
+let proxyMutation = 0;
 
 function applyLocale(locale) {
   language = resolveLanguage(locale);
@@ -181,11 +188,23 @@ function applyLocale(locale) {
     "copy-code": t.copyCode,
     "web-search-title": t.webSearchTitle,
     "web-search-hint": t.webSearchHint,
+    "proxy-title": t.proxyTitle,
+    "proxy-heading": t.proxyTitle,
+    "proxy-mode": t.proxyMode,
+    "proxy-label": t.proxyLabel,
+    "proxy-help": t.proxyHelp,
+    "proxy-inherit-note": t.proxyInheritNote,
+    "proxy-direct-note": t.proxyDirectNote,
+    "proxy-open": t.proxyOpen,
+    "login-proxy": t.proxyTitle,
+    "proxy-cancel": t.cancelEdit,
     "image-title": t.imageTitle,
     "image-hint": t.imageHint,
   }))
     byId(id).textContent = value;
   featureSwitches.forEach(renderFeature);
+  byId("proxy-close").setAttribute("aria-label", t.close);
+  renderProxy();
   closeButton.setAttribute("aria-label", t.close);
   verifyUrl.setAttribute("aria-label", t.verifyLink);
   closeSettingsButton.setAttribute("aria-label", t.close);
@@ -763,6 +782,83 @@ async function toggleFeature(feature) {
   if (reconcile) await reloadProviders();
 }
 
+function renderProxy() {
+  byId("proxy-summary").textContent = t[proxyModes[savedProxy?.mode]] || "—";
+  byId("proxy-open").disabled = !savedProxy || proxyBusy;
+  for (const [mode, key] of Object.entries(proxyModes)) {
+    const button = byId("proxy-" + mode);
+    button.textContent = t[key];
+    button.setAttribute("aria-pressed", String(mode === proxyMode));
+    button.disabled = proxyBusy;
+    byId("proxy-" + mode + "-panel").setAttribute("aria-hidden", String(mode !== proxyMode));
+  }
+  const custom = proxyMode === "custom";
+  proxyUrl.disabled = !custom || proxyBusy;
+  proxyUrl.placeholder = savedProxy?.configured ? "••••••••" : "http://127.0.0.1:7890";
+  byId("proxy-hint").textContent = savedProxy?.configured ? t.proxySaved : t.proxyHint;
+  byId("proxy-cancel").disabled = byId("proxy-close").disabled = proxyBusy;
+  const save = byId("proxy-save");
+  save.textContent = t.saveName;
+  save.setAttribute("aria-busy", String(proxyBusy));
+  save.setAttribute("aria-label", proxyBusy ? t.saving : t.saveName);
+  save.disabled = proxyBusy || (proxyMode === savedProxy?.mode && !(custom && proxyUrl.value.trim()));
+}
+
+function openProxy() {
+  if (!savedProxy || proxyBusy) return;
+  proxyMode = savedProxy.mode;
+  proxyUrl.value = "";
+  byId("proxy-error").hidden = true;
+  renderProxy();
+  proxyDialog.showModal();
+}
+
+async function saveProxy() {
+  if (proxyBusy) return;
+  const proxy = { mode: proxyMode };
+  if (proxyMode === "custom" && proxyUrl.value.trim()) proxy.url = proxyUrl.value.trim();
+  const notice = byId("proxy-error");
+  notice.hidden = true;
+  proxyBusy = true;
+  renderProxy();
+  try {
+    const result = await bridge.apiPost("settings/update", { proxy });
+    if (!result?.settings?.proxy) throw new Error(result?.message);
+    savedProxy = result.settings.proxy;
+    proxyMutation = ++mutationSeq;
+    proxyUrl.value = "";
+    proxyDialog.close();
+  } catch (reason) {
+    notice.textContent = t.errors[reason?.message] || t.errors.save_failed;
+    notice.hidden = false;
+  } finally {
+    proxyBusy = false;
+    renderProxy();
+  }
+}
+
+for (const mode of Object.keys(proxyModes)) {
+  byId("proxy-" + mode).addEventListener("click", () => {
+    proxyMode = mode;
+    byId("proxy-error").hidden = true;
+    renderProxy();
+  });
+}
+byId("proxy-open").addEventListener("click", openProxy);
+byId("login-proxy").addEventListener("click", openProxy);
+byId("proxy-save").addEventListener("click", saveProxy);
+for (const id of ["proxy-cancel", "proxy-close"]) {
+  byId(id).addEventListener("click", () => proxyDialog.close());
+}
+proxyDialog.addEventListener("cancel", (event) => {
+  if (proxyBusy) event.preventDefault();
+});
+proxyDialog.addEventListener("close", () => { proxyUrl.value = ""; });
+proxyUrl.addEventListener("input", () => {
+  byId("proxy-error").hidden = true;
+  renderProxy();
+});
+
 async function loadProviders() {
   const since = mutationSeq;
   const listed = ++listRequestSeq;
@@ -777,6 +873,10 @@ async function loadProviders() {
       feature.enabled = enabled;
       renderFeature(feature);
     }
+  }
+  if (list.settings?.proxy && !proxyBusy && proxyMutation <= since) {
+    savedProxy = list.settings.proxy;
+    renderProxy();
   }
   listedSeq = listed;
   showPageError("");
@@ -1361,6 +1461,8 @@ function renderLogin() {
 
   error.textContent = messageText(login.error);
   error.hidden = !login.error;
+  byId("login-proxy").hidden = !savedProxy || live || phase !== "failed" ||
+    !["device_login_unavailable", "invalid_proxy", "login_failed"].includes(login.error);
 
   // A cancel is refused while the server saves, so it is not offered then.
   cancelButton.textContent = t.cancel;
